@@ -12,6 +12,7 @@ using NUnit.Framework;
 namespace DemoShop.Tests.ProductService;
 
 [TestFixture]
+[RequiresServices("ProductService")]
 [AllureSuite("ProductService")]
 [AllureFeature("Product CRUD Operations")]
 public class ProductCrudTests : BaseTest

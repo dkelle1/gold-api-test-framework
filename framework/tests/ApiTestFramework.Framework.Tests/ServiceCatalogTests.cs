@@ -152,3 +152,72 @@ public class ServiceCatalogTests : BaseTest
         ServiceVersion.IsInRange(version, min, max).Should().Be(expected);
     }
 }
+
+[TestFixture]
+[AllureSuite("Framework")]
+[AllureFeature("Contract Validation")]
+[Category("Unit")]
+public class CatalogContractsTests : BaseTest
+{
+    private static (TestConfiguration Config, ServiceCatalog Catalog) Setup()
+    {
+        var config = new TestConfiguration
+        {
+            Services =
+            {
+                ["Billing"] = new ServiceConfig
+                {
+                    BaseUrl = "http://b", Contract = "billing.json", Version = "1.0",
+                    Contracts = { ["1.0"] = "billing-v1.json" }
+                },
+                ["Inventory"] = new ServiceConfig { BaseUrl = "http://i", Contract = "inventory.json", Name = "Stock API" },
+                ["Shipping"] = new ServiceConfig { BaseUrl = "http://s", Contract = "shipping.json" },
+                ["NoContract"] = new ServiceConfig { BaseUrl = "http://n" },
+            },
+            Profile = { Name = "acme", Services = { "Billing", "Inventory", "NoContract" } }
+        };
+        return (config, new ServiceCatalog(config));
+    }
+
+    [Test]
+    public void EnabledServices_GetTheContractOfTheirVersion_KeyedByClientName()
+    {
+        var (config, catalog) = Setup();
+        var options = new ApiTestFramework.Contracts.ContractValidationOptions { ContractsDirectory = "contracts" };
+
+        ApiTestFramework.Contracts.ContractValidation.AddCatalogContracts(options, config, catalog);
+
+        options.Specs.Should().BeEquivalentTo(new Dictionary<string, string>
+        {
+            ["Billing"] = Path.Combine("contracts", "billing-v1.json"),
+            ["Stock API"] = Path.Combine("contracts", "inventory.json"),
+        });
+    }
+
+    [Test]
+    public void ExplicitSpecs_Win_ButNotForServicesOutsideTheRun()
+    {
+        var (config, catalog) = Setup();
+        var options = new ApiTestFramework.Contracts.ContractValidationOptions
+        {
+            Specs = { ["billing"] = "custom/billing.json", ["Shipping"] = "swagger/shipping.json", ["Extra"] = "swagger/extra.json" }
+        };
+
+        ApiTestFramework.Contracts.ContractValidation.AddCatalogContracts(options, config, catalog);
+
+        options.Specs["Billing"].Should().Be("custom/billing.json");
+        options.Specs.Should().NotContainKey("Shipping", "the customer profile does not include it");
+        options.Specs.Should().ContainKey("Extra", "clients outside the catalog keep their explicit contract");
+        options.Specs["Stock API"].Should().Be(Path.Combine("swagger", "inventory.json"));
+    }
+
+    [Test]
+    public void MissingContractFile_ExplainsWhereItIsExpected()
+    {
+        var options = new ApiTestFramework.Contracts.ContractValidationOptions { Specs = { ["Billing"] = "swagger/nope.json" } };
+
+        var act = () => ApiTestFramework.Contracts.ContractValidation.Enable(options);
+
+        act.Should().Throw<FileNotFoundException>().WithMessage("*'Billing'*copy the committed contracts*");
+    }
+}

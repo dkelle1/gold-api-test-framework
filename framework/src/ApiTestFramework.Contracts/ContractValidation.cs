@@ -1,4 +1,5 @@
 using ApiTestFramework.Core.Client;
+using ApiTestFramework.Core.Configuration;
 using ApiTestFramework.Core.Logging;
 using Microsoft.Extensions.Configuration;
 using NUnit.Framework;
@@ -25,9 +26,17 @@ public sealed class ContractValidationOptions
 
     /// <summary>
     /// ApiClient name (the Services key unless a Name is configured) → OpenAPI file, relative to
-    /// the test assembly directory. Responses of services without an entry are not checked.
+    /// the test assembly directory. Usually left empty: the contracts of the enabled catalog services
+    /// (<c>Services:X:Contract</c> / <c>Contracts[Version]</c>) are used. An explicit entry wins over
+    /// the catalog. Responses of services without a contract are not checked.
     /// </summary>
-    public Dictionary<string, string> Specs { get; set; } = new();
+    public Dictionary<string, string> Specs { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Directory holding the catalog's contract files, relative to the test assembly directory
+    /// (the test project copies the committed contracts there). Default: <c>swagger</c>.
+    /// </summary>
+    public string ContractsDirectory { get; set; } = "swagger";
 
     /// <summary>Reject undeclared properties and missing non-nullable properties (default true).</summary>
     public bool StrictObjects { get; set; } = true;
@@ -58,18 +67,52 @@ public static class ContractValidation
     public static bool IsEnabled => Validator is not null;
 
     /// <summary>
-    /// Enables validation from the "ContractValidation" configuration section. Returns false (and
-    /// does nothing) when the section is missing or lists no specs.
+    /// Enables validation from the "ContractValidation" configuration section and the service
+    /// catalog: every enabled service with a contract is validated against the contract of its
+    /// configured version. Returns false (and does nothing) when there is no contract at all.
     /// </summary>
     public static bool EnableFromConfiguration(IConfiguration? configuration = null)
     {
         var options = new ContractValidationOptions();
-        (configuration ?? ApiTestFramework.Core.Configuration.ConfigurationProvider.Configuration).GetSection("ContractValidation").Bind(options);
+        (configuration ?? Core.Configuration.ConfigurationProvider.Configuration).GetSection("ContractValidation").Bind(options);
+
+        var testConfiguration = configuration is null
+            ? Core.Configuration.ConfigurationProvider.Current
+            : Core.Configuration.ConfigurationProvider.Bind(configuration);
+        var catalog = configuration is null ? ServiceCatalog.Current : new ServiceCatalog(testConfiguration);
+        AddCatalogContracts(options, testConfiguration, catalog);
+
         if (options.Specs.Count == 0)
             return false;
 
         Enable(options);
         return true;
+    }
+
+    /// <summary>
+    /// Adds the contract of every enabled catalog service that has no explicit <c>Specs</c> entry,
+    /// and drops explicit entries of services that are not part of the run.
+    /// </summary>
+    public static void AddCatalogContracts(
+        ContractValidationOptions options, TestConfiguration configuration, ServiceCatalog catalog)
+    {
+        foreach (var (key, service) in configuration.Services)
+        {
+            var clientName = string.IsNullOrEmpty(service.Name) ? key : service.Name;
+            if (!catalog.IsEnabled(key))
+            {
+                options.Specs.Remove(clientName);
+                options.Specs.Remove(key);
+                continue;
+            }
+
+            if (options.Specs.ContainsKey(clientName) || options.Specs.ContainsKey(key))
+                continue;
+
+            var contract = catalog.GetContractFile(key);
+            if (contract is not null)
+                options.Specs[clientName] = Path.Combine(options.ContractsDirectory, contract);
+        }
     }
 
     /// <param name="options">Mode, specs and strictness.</param>
@@ -78,7 +121,8 @@ public static class ContractValidation
     {
         var root = baseDirectory ?? AppContext.BaseDirectory;
         var contracts = options.Specs
-            .Select(spec => OpenApiContract.Load(spec.Key, Path.GetFullPath(Path.Combine(root, spec.Value))))
+            .OrderBy(spec => spec.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(spec => Load(spec.Key, Path.GetFullPath(Path.Combine(root, spec.Value))))
             .ToList();
 
         lock (Lock)
@@ -96,6 +140,15 @@ public static class ContractValidation
 
         Log.Information("Contract validation {Mode}: {Contracts}", options.Mode,
             string.Join(", ", contracts.Select(c => $"{c.Name} ({c.Operations.Count} operations)")));
+    }
+
+    private static OpenApiContract Load(string service, string path)
+    {
+        if (!File.Exists(path))
+            throw new FileNotFoundException(
+                $"Contract of service '{service}' was not found: {path}. The test project must copy the committed " +
+                "contracts to its output directory (ContractValidation:ContractsDirectory, default 'swagger').", path);
+        return OpenApiContract.Load(service, path);
     }
 
     public static void Disable()

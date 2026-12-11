@@ -41,6 +41,15 @@ public abstract class BaseTest
         Logger = Log.ForContext(GetType());
         Logger.Information("Starting test fixture: {Fixture}", GetType().Name);
 
+        // [RequiresServices] on the fixture (or assembly) for a service outside the customer profile:
+        // nothing is set up, every test is reported as skipped with the reason.
+        _fixtureSkipReason = ServiceRequirement.RuntimeSkipReason(TestExecutionContext.CurrentContext.CurrentTest);
+        if (_fixtureSkipReason is not null)
+        {
+            Logger.Information("Fixture {Fixture} is skipped: {Reason}", GetType().Name, _fixtureSkipReason);
+            return;
+        }
+
         try
         {
             OnFixtureSetUp();
@@ -108,7 +117,9 @@ public abstract class BaseTest
                 $"Fixture setup failed for {GetType().Name}: {_fixtureSetUpException.Message}",
                 _fixtureSetUpException);
 
-        SkipWhenRequiredServiceIsUnavailable();
+        // [RequiresServices] on the test itself, or a service found unreachable by the preflight check
+        if (ServiceRequirement.RuntimeSkipReason(TestExecutionContext.CurrentContext.CurrentTest) is { } reason)
+            Assert.Ignore(reason);
     }
 
     [TearDown]
@@ -192,18 +203,6 @@ public abstract class BaseTest
             case CleanupFailureMode.Fail:
                 throw new CleanupFailedException(message, failures.Select(f => f.Error));
         }
-    }
-
-    /// <summary>Preflight (Skip mode) may find a required service down after the test tree was built.</summary>
-    private static void SkipWhenRequiredServiceIsUnavailable()
-    {
-        var required = ServiceRequirement.RequiredBy(TestExecutionContext.CurrentContext.CurrentTest);
-        if (required.Count == 0)
-            return;
-
-        var unavailable = ServiceCatalog.Current.FirstUnavailable(required);
-        if (unavailable is { Status: not ServiceStatus.Unknown })
-            Assert.Ignore(unavailable.Reason);
     }
 
     private static ServiceNotAvailableException? FindNotAvailable(Exception? exception)

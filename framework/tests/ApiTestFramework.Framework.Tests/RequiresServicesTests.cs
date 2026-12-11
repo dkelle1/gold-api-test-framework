@@ -72,6 +72,18 @@ public class RequiresServicesTests : BaseTest
     }
 
     [Test]
+    public void InBaseTestFixtures_TheSkipIsDeferredToRunTime_SoThatItReachesTheReport()
+    {
+        var fixture = new TestFixture(new TypeWrapper(typeof(BaseTestLifecycleTests.DeclaresShipping)));
+
+        new RequiresServicesAttribute("Shipping").ApplyToTest(fixture);
+
+        fixture.RunState.Should().Be(RunState.Runnable);
+        fixture.Properties.Get(RequiresServicesAttribute.SkipReasonPropertyName)
+            .Should().Be("Service 'Shipping' is not part of customer profile 'acme'.");
+    }
+
+    [Test]
     public void UnknownService_MakesTheTestInvalid_NotSkipped()
     {
         var test = Apply(new RequiresServicesAttribute("Shiping"));

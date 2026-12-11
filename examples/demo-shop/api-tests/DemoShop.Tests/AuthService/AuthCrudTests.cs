@@ -15,6 +15,7 @@ using NUnit.Framework;
 namespace DemoShop.Tests.AuthService;
 
 [TestFixture]
+[RequiresServices("AuthService")]
 [AllureSuite("AuthService")]
 [AllureFeature("Authentication")]
 public class AuthCrudTests : BaseTest
@@ -143,6 +144,7 @@ public class AuthCrudTests : BaseTest
     [Test]
     [AllureSeverity(SeverityLevel.critical)]
     [AllureDescription("Verify that accessing ProductService without token returns 401")]
+    [RequiresServices("ProductService")]
     public async Task ProductService_WithoutToken_ReturnsUnauthorized()
     {
         // Act — call ProductService without Bearer token
