@@ -68,7 +68,7 @@ First show me the public API (interfaces/signatures) you intend to add and where
 
 ```text
 The {service} API contract changed: {describe change}. Refresh the generated clients:
-1. Start the service, run examples/demo-shop/api-tests/scripts/refresh-swagger.ps1 and review the contract diff (keep the curated parts: required fields, 401/403, enum representation). Update the hand-written DTOs in DemoShop.Clients/Dtos, then run examples/demo-shop/api-tests/scripts/regenerate-all.ps1 (builders + test scaffolds).
+1. Start the service, run examples/demo-shop/api-tests/scripts/refresh-swagger.sh (Windows: .ps1) — it reports the drift and saves the live spec to DemoShop.Clients/swagger/.live/ without touching the committed contract. Copy the intended changes into the committed contract by hand (keep the curated parts: required fields, 401/403, enum representation). Update the hand-written DTOs in DemoShop.Clients/Dtos, then run examples/demo-shop/api-tests/scripts/regenerate-all.sh (builders, test scaffolds, collections, k6).
 2. Diff the regenerated code and summarize every contract change you see (renamed/removed/retyped members) — flag anything that looks like an unintended breaking change before adapting code to it.
 3. Fix all resulting compile errors in Steps and Tests, preserving test intent.
 4. dotnet build ApiTestFramework.sln && dotnet test examples/demo-shop/api-tests/DemoShop.Tests — paste summaries.
@@ -187,6 +187,8 @@ Security-review {scope: the diff | the three microservices}. Threat-model briefl
 | Run one fixture | `dotnet test examples/demo-shop/api-tests/DemoShop.Tests --filter "FullyQualifiedName~{FixtureName}"` |
 | Full stack | `docker compose -f examples/demo-shop/docker-compose.yml up -d --build --wait` |
 | Run a service locally | `dotnet run --project examples/demo-shop/services/{Service}` (AuthService first) |
-| Refresh contract from running services | `examples/demo-shop/api-tests/scripts/refresh-swagger.ps1` (then review the diff) |
-| Regenerate builders only | `examples/demo-shop/api-tests/scripts/regenerate-all.ps1` (offline, from committed swagger) |
+| Run one service's tests | `dotnet test examples/demo-shop/api-tests/DemoShop.Tests --filter "TestCategory={Service}"` |
+| Run as a customer profile | `TEST_PROFILE={profile} dotnet test examples/demo-shop/api-tests/DemoShop.Tests` |
+| Compare running services with the contracts | `examples/demo-shop/api-tests/scripts/refresh-swagger.sh` / `.ps1` (reports drift, saves live specs to `swagger/.live/`, overwrites nothing) |
+| Regenerate everything generated | `examples/demo-shop/api-tests/scripts/regenerate-all.sh` / `.ps1` (offline, from committed swagger; `--check` / `-Check` only verifies) |
 | Allure report | results land in the test bin output dir (see Jenkinsfile) |

@@ -9,9 +9,9 @@ design rule: the framework must be reusable for any set of HTTP APIs without edi
 ```
 framework/                         ← reusable, knows no concrete service
 ├── src/
-│   ├── ApiTestFramework.Core          HTTP client, request builder, auth, DI, config,
-│   │                                  assertions, Allure logging, BaseTest lifecycle
-│   ├── ApiTestFramework.OpenApi       OpenAPI loader, schema extractor, builder & test scaffolders
+│   ├── ApiTestFramework.Core          HTTP client, request builder, auth, DI, config (service catalog,
+│   │                                  customer profiles), assertions, Allure logging, BaseTest lifecycle
+│   ├── ApiTestFramework.OpenApi       OpenAPI normalizer + loader, schema extractor, builder & test scaffolders
 │   ├── ApiTestFramework.Contracts     contract validation of responses + coverage report
 │   └── ApiTestFramework.Generator.Cli console front-end for the generators (generator.json)
 └── tests/
@@ -20,7 +20,7 @@ tools/                             ← reusable Python tooling driven by openapi
 scripts/ci/                        ← reusable CI helpers (TRX → Markdown summary)
 examples/demo-shop/                ← the example: system under test + its API tests
 ├── services/                          Auth/Product/Order services (example only)
-└── api-tests/                         DemoShop.Clients / .Steps / .Tests + configs
+└── api-tests/                         services.catalog.json, profiles/, DemoShop.Clients / .Steps / .Tests + configs
 docs/                              ← this documentation
 ```
 
@@ -32,7 +32,7 @@ flowchart TB
         Tests["*.Tests<br/>NUnit fixtures, e2e flows, GlobalSetup"]
         Steps["*.Steps<br/>service steps, builders, data generators"]
         Clients["*.Clients<br/>swagger contracts, DTOs, routes"]
-        Configs["generator.json · openapi-tools.json · appsettings.test.json"]
+        Configs["services.catalog.json · profiles/*.json<br/>generator.json · openapi-tools.json · appsettings.test.json"]
     end
     subgraph framework["framework/ + tools/"]
         Core["ApiTestFramework.Core"]
@@ -59,7 +59,8 @@ flowchart TB
 | Rule | Why |
 |------|-----|
 | `framework/` never references a consumer project, a service name, a route or a port | The same binaries serve any product |
-| Everything product-specific is **configuration** (`appsettings.test.json`, `generator.json`, `openapi-tools.json`) or **consumer code** (`*.Clients`, `*.Steps`, `*.Tests`) | Adopting = writing config + consumer code, never forking the framework |
+| Everything product-specific is **configuration** (`services.catalog.json`, `profiles/*.json`, `appsettings.test.json`, `generator.json`, `openapi-tools.json`) or **consumer code** (`*.Clients`, `*.Steps`, `*.Tests`) | Adopting = writing config + consumer code, never forking the framework |
+| A service is registered **once**, in the service catalog; a customer deployment is a **profile** that selects services from it | 80 services and many customers stay one list and one small file per customer ([catalog and profiles](framework/catalog-and-profiles.md), [scaling](scaling.md)) |
 | Tests never talk HTTP directly — they call **steps** | One place per endpoint to change when the API changes; steps are reused by API and e2e tests alike |
 | Services under test do not reference the tests or the framework | The system under test stays a black box reachable over HTTP |
 
@@ -103,7 +104,7 @@ Details: [Core reference](framework/core.md), [Authentication](framework/authent
 
 ```mermaid
 flowchart LR
-    Live["Running service<br/>/swagger/v1/swagger.json"] -- "refresh-swagger.ps1<br/>(review the diff!)" --> Contract["Committed swagger<br/>*.Clients/swagger/*.json"]
+    Live["Running service<br/>/swagger/v1/swagger.json"] -- "contract_drift.py / refresh-swagger<br/>(reports drift, never overwrites)" --> Contract["Committed swagger<br/>*.Clients/swagger/*.json"]
     Contract -- NSwag --> DTOs["DTOs"]
     Contract -- "Generator.Cli<br/>(generator.json)" --> Builders["Builders *.g.cs"]
     Contract -- "Generator.Cli" --> Scaffolds["Test scaffolds *.cs.txt"]

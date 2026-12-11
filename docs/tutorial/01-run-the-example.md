@@ -125,8 +125,8 @@ attaches a summary of the offending response. Suites and features come from `[Al
 
 - In CI you do not need the CLI: every run uploads the report as a single self-contained
   `index.html` (artifact `allure-report`), linked from the run summary ([chapter 9](09-ci-and-reporting.md)).
-- Request attachments include the `Authorization` header. Do not share reports produced with real
-  credentials.
+- Credentials in request and response attachments are masked (`Authorization: Bearer ***`). Response
+  data can still be confidential, so treat reports from real environments accordingly.
 
 ## See also
 
