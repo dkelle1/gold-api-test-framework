@@ -74,4 +74,46 @@ public sealed class TemplatedRestRequest : RestRequest
     public string PathTemplate { get; }
 
     public bool SkipResponseValidation { get; init; }
+
+    /// <summary>True when the request must be sent exactly once (<see cref="RequestBuilder.WithoutRetry"/>).</summary>
+    public bool SkipRetry { get; init; }
+
+    // ---- what the builder decided, for ApiClient to finish with its own per-service settings ----
+
+    /// <summary>How the request wants to be authenticated.</summary>
+    internal RequestAuthentication Authentication { get; init; }
+
+    /// <summary>Identity of <see cref="RequestAuthentication.Identity"/> requests.</summary>
+    internal string? Identity { get; init; }
+
+    /// <summary>Header the builder added from its provider (replaced when the client uses another one).</summary>
+    internal string? InjectedAuthenticationHeader { get; init; }
+
+    /// <summary>The provider the request was built with.</summary>
+    internal Auth.IAuthenticationProvider? BuiltWith { get; init; }
+
+    /// <summary>Tenant chosen for this request (<see cref="RequestBuilder.WithTenant"/>).</summary>
+    internal string? TenantOverride { get; init; }
+
+    internal bool SuppressTenant { get; init; }
+
+    internal bool SuppressDefaultHeaders { get; init; }
+
+    internal IReadOnlySet<string> SuppressedDefaultHeaders { get; init; } =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Set once ApiClient has applied its defaults (a request object may be executed twice).</summary>
+    internal bool Prepared { get; set; }
+}
+
+internal enum RequestAuthentication
+{
+    /// <summary>Whatever the active provider supplies.</summary>
+    Default,
+
+    /// <summary><see cref="RequestBuilder.WithoutAuth"/>: no credential at all.</summary>
+    None,
+
+    /// <summary><see cref="RequestBuilder.AsIdentity"/>: the token of a named identity.</summary>
+    Identity
 }

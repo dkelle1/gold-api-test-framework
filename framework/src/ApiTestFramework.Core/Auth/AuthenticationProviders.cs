@@ -18,10 +18,15 @@ public sealed class SessionTokenAuthenticationProvider : IAuthenticationProvider
         _scheme = scheme;
     }
 
+    public string HeaderName => _headerName;
+
     public AuthenticationHeader? GetAuthenticationHeader()
         => TokenProvider.HasToken
             ? new AuthenticationHeader(_headerName, Schemes.Prefix(_scheme, TokenProvider.Token!))
             : null;
+
+    public AuthenticationHeader GetIdentityHeader(string identity, string token)
+        => new(_headerName, Schemes.Prefix(_scheme, token));
 }
 
 /// <summary>
@@ -31,15 +36,25 @@ public sealed class SessionTokenAuthenticationProvider : IAuthenticationProvider
 public sealed class StaticTokenAuthenticationProvider : IAuthenticationProvider
 {
     private readonly AuthenticationHeader? _header;
+    private readonly string _scheme;
 
     public StaticTokenAuthenticationProvider(string token,
                                              string headerName = "Authorization",
                                              string scheme = "Bearer")
-        => _header = string.IsNullOrEmpty(token)
+    {
+        HeaderName = headerName;
+        _scheme = scheme;
+        _header = string.IsNullOrEmpty(token)
             ? null
             : new AuthenticationHeader(headerName, Schemes.Prefix(scheme, token));
+    }
+
+    public string HeaderName { get; }
 
     public AuthenticationHeader? GetAuthenticationHeader() => _header;
+
+    public AuthenticationHeader GetIdentityHeader(string identity, string token)
+        => new(HeaderName, Schemes.Prefix(_scheme, token));
 }
 
 /// <summary>
@@ -52,11 +67,19 @@ public sealed class ApiKeyAuthenticationProvider : IAuthenticationProvider
     private readonly AuthenticationHeader? _header;
 
     public ApiKeyAuthenticationProvider(string apiKey, string headerName = "X-Api-Key")
-        => _header = string.IsNullOrEmpty(apiKey)
+    {
+        HeaderName = headerName;
+        _header = string.IsNullOrEmpty(apiKey)
             ? null
             : new AuthenticationHeader(headerName, apiKey);
+    }
+
+    public string HeaderName { get; }
 
     public AuthenticationHeader? GetAuthenticationHeader() => _header;
+
+    /// <summary>A named identity's "token" is its API key — sent verbatim in the same header.</summary>
+    public AuthenticationHeader GetIdentityHeader(string identity, string token) => new(HeaderName, token);
 }
 
 /// <summary>No authentication — for fully anonymous APIs.</summary>
@@ -88,6 +111,8 @@ public sealed class DelegateAuthenticationProvider : IAuthenticationProvider
         _scheme = scheme;
     }
 
+    public string HeaderName => _headerName;
+
     public AuthenticationHeader? GetAuthenticationHeader()
     {
         var token = _tokenFactory();
@@ -95,6 +120,9 @@ public sealed class DelegateAuthenticationProvider : IAuthenticationProvider
             ? null
             : new AuthenticationHeader(_headerName, Schemes.Prefix(_scheme, token));
     }
+
+    public AuthenticationHeader GetIdentityHeader(string identity, string token)
+        => new(_headerName, Schemes.Prefix(_scheme, token));
 }
 
 internal static class Schemes

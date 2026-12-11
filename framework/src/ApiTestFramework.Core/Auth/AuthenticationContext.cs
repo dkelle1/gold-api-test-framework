@@ -51,7 +51,33 @@ public static class AuthenticationProviderFactory
     {
         var options = new AuthenticationOptions();
         configuration.GetSection("Authentication").Bind(options);
-        return Create(options);
+        return Create(Resolve(options, configuration));
+    }
+
+    /// <summary>
+    /// Completes options that refer to the rest of the configuration: the OAuth2 token endpoint of the
+    /// token-issuing catalog service and the tenant header of the token request.
+    /// </summary>
+    public static AuthenticationOptions Resolve(AuthenticationOptions options, IConfiguration configuration)
+    {
+        var oauth = options.OAuth2;
+        if (string.IsNullOrEmpty(oauth.TokenUrl) && !string.IsNullOrEmpty(oauth.Service))
+        {
+            var baseUrl = configuration[$"Services:{oauth.Service}:BaseUrl"];
+            if (string.IsNullOrWhiteSpace(baseUrl))
+                throw new InvalidOperationException(
+                    $"Authentication:OAuth2:Service is '{oauth.Service}' but Services:{oauth.Service}:BaseUrl is not configured.");
+            oauth.TokenUrl = baseUrl.TrimEnd('/') + "/" + oauth.TokenPath.TrimStart('/');
+        }
+
+        var tenant = configuration["Tenant:Value"];
+        if (!string.IsNullOrEmpty(tenant))
+        {
+            var header = configuration["Tenant:HeaderName"];
+            oauth.Headers.TryAdd(string.IsNullOrEmpty(header) ? "X-Tenant-Id" : header, tenant);
+        }
+
+        return options;
     }
 
     public static IAuthenticationProvider Create(AuthenticationOptions options)
