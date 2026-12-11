@@ -1,0 +1,31 @@
+{
+  // Generator fixture of the framework's own tests: awkward contracts whose generated builders are
+  // COMPILED into the test assembly (Builders/**/*.g.cs against the hand-written Dtos/*.cs) and
+  // exercised by GeneratedBuilderFixtureTests. CI runs this config with --check.
+  // Regenerate: dotnet run --project framework/src/ApiTestFramework.Generator.Cli -- --config framework/tests/ApiTestFramework.Framework.Tests/GeneratorFixture/generator.json
+  "swaggerDir": "contracts",
+  "regenerateHint": "dotnet run --project framework/src/ApiTestFramework.Generator.Cli -- --config framework/tests/ApiTestFramework.Framework.Tests/GeneratorFixture/generator.json",
+  "services": [
+    { "name": "MessyService", "swagger": "messy-service.json" },
+    {
+      "name": "ModernService",
+      "swagger": "modern-service.yaml",
+      // hand-written DTOs: PascalCase properties, strong types
+      "propertyNaming": "PascalCase",
+      "typeMappings": { "string:uuid": "Guid", "string:date": "DateOnly", "number:double": "double" }
+    }
+  ],
+  "builders": {
+    "outputDir": "Builders/{service}",
+    "namespace": "ApiTestFramework.Framework.Tests.GeneratorFixture.Builders.{service}",
+    "dtoNamespace": "ApiTestFramework.Framework.Tests.GeneratorFixture.Dtos.{service}",
+    "defaults": [
+      { "type": "string", "name": "sku", "expression": "\"SKU-\" + Faker.Random.Number(1000, 9999)" },
+      { "type": "string", "name": "2fa_code", "expression": null }
+    ]
+  },
+  "scaffolds": {
+    "outputDir": "Generated",
+    "namespace": "ApiTestFramework.Framework.Tests.GeneratorFixture.{service}"
+  }
+}

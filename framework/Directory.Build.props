@@ -1,0 +1,29 @@
+<Project>
+
+  <!--
+    Shared by every project under framework/ (src and tests).
+
+    Version: ONE number for all framework packages. Bump VersionPrefix together with CHANGELOG.md;
+    the release workflow overrides it with the tag (v1.2.3 -> -p:Version=1.2.3).
+    Package versions of dependencies live in Directory.Packages.props (central package management).
+  -->
+  <PropertyGroup>
+    <VersionPrefix>0.9.0</VersionPrefix>
+    <LangVersion>12.0</LangVersion>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <!-- NuGet metadata of the packable projects (src/*). -->
+  <PropertyGroup>
+    <Authors>API Test Framework contributors</Authors>
+    <Product>API Test Framework</Product>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageTags>api-testing;openapi;nunit;test-automation;microservices</PackageTags>
+    <PackageReadmeFile>PACKAGE.md</PackageReadmeFile>
+    <!-- Symbols travel inside the assembly: works with every feed, no symbol server needed. -->
+    <DebugType>embedded</DebugType>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
+</Project>

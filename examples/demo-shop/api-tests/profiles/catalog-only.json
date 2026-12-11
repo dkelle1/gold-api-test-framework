@@ -1,0 +1,9 @@
+{
+  // Customer profile: a deployment that has the catalog (auth + products) but no ordering.
+  // Select it with TEST_PROFILE=catalog-only. Tests that need a service outside the profile are
+  // reported as skipped, not failed. Reference: docs/framework/catalog-and-profiles.md
+  "Profile": {
+    "Description": "Catalog-only customer: AuthService + ProductService, no OrderService",
+    "Services": [ "AuthService", "ProductService" ]
+  }
+}

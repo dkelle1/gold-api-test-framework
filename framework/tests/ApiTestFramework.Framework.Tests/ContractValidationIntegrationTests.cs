@@ -133,6 +133,56 @@ public class ContractValidationIntegrationTests : BaseTest
         act.Should().Throw<AssertionException>().WithMessage("*$.status*");
     }
 
+    // A contract the reader complains about: "colour" is not an OpenAPI 3.0 schema keyword.
+    private const string SloppyContract = """
+        {
+          "openapi": "3.0.1",
+          "info": { "title": "Sloppy", "version": "1" },
+          "paths": {
+            "/api/widgets/{id}": {
+              "get": {
+                "parameters": [ { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } } ],
+                "responses": { "200": { "description": "ok", "content": { "application/json": {
+                  "schema": { "type": "object", "colour": "blue", "properties": { "id": { "type": "integer" } } } } } } }
+              }
+            }
+          }
+        }
+        """;
+
+    [Test]
+    public void SloppyContract_StopsTheRunByDefault()
+    {
+        using var dir = new TestSupport.TempDirectory();
+        dir.Write("sloppy.json", SloppyContract);
+
+        var act = () => ContractValidation.Enable(
+            new ContractValidationOptions { Mode = ContractValidationMode.Fail, Specs = { ["Widgets"] = "sloppy.json" } },
+            dir.Path);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*sloppy.json*colour*");
+        ContractValidation.IsEnabled.Should().BeFalse();
+    }
+
+    [Test]
+    public void SloppyContract_IsUsedWithWarnings_WhenStrictContractsIsOff()
+    {
+        using var dir = new TestSupport.TempDirectory();
+        dir.Write("sloppy.json", SloppyContract);
+
+        ContractValidation.Enable(
+            new ContractValidationOptions
+            {
+                Mode = ContractValidationMode.Fail, StrictContracts = false, Specs = { ["Widgets"] = "sloppy.json" }
+            },
+            dir.Path);
+
+        ContractValidation.IsEnabled.Should().BeTrue();
+        var contract = OpenApiContract.Load("Widgets", System.IO.Path.Combine(dir.Path, "sloppy.json"), strict: false);
+        contract.LoadWarnings.Should().ContainSingle().Which.Should().Contain("colour");
+        contract.Operations.Should().ContainSingle("the readable part of the contract is still validated against");
+    }
+
     [Test]
     public void ExplicitAssertion_RequiresEnabledContracts()
     {

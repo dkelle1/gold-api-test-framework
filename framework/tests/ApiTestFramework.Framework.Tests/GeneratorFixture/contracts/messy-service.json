@@ -1,0 +1,153 @@
+{
+  "openapi": "3.0.1",
+  "info": { "title": "Messy service", "version": "v1", "description": "Deliberately awkward contract: everything a generator has to survive in a real estate of services." },
+  "security": [ { "bearer": [] } ],
+  "paths": {
+    "/api/v1/invoices/{invoiceId}": {
+      "parameters": [
+        { "name": "invoiceId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+        { "name": "X-Trace", "in": "header", "schema": { "type": "string" } }
+      ],
+      "get": {
+        "tags": [ "Invoices" ],
+        "parameters": [ { "name": "X-Trace", "in": "header", "required": true, "schema": { "type": "integer" } } ],
+        "responses": {
+          "200": { "description": "ok", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Invoice" } } } },
+          "404": { "description": "not found" },
+          "4XX": { "description": "any other client error" },
+          "default": { "description": "error" }
+        }
+      },
+      "put": {
+        "tags": [ "Invoices" ],
+        "operationId": "invoices.update-one",
+        "requestBody": {
+          "content": {
+            "application/xml": { "schema": { "$ref": "#/components/schemas/UpdateInvoiceRequest" } },
+            "application/json": { "schema": { "$ref": "#/components/schemas/UpdateInvoiceRequest" } }
+          }
+        },
+        "responses": { "204": { "description": "ok" }, "default": { "description": "error" } }
+      }
+    },
+    "/api/v1/invoices": {
+      "post": {
+        "tags": [ "Invoices" ],
+        "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CreateInvoiceRequest" } } } },
+        "responses": { "201": { "description": "created" }, "400": { "description": "bad" }, "401": { "description": "unauthorized" } }
+      }
+    },
+    "/api/v1/invoices/batch": {
+      "post": {
+        "operationId": "CreateInvoices",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/InvoiceLine" } } } } },
+        "responses": { "202": { "description": "accepted" } }
+      }
+    },
+    "/api/v1/payments": {
+      "post": {
+        "operationId": "CreateInvoices",
+        "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Api.Models.PaymentRequest" } } } },
+        "responses": { "202": { "description": "accepted" } }
+      }
+    },
+    "/health": {
+      "get": { "security": [], "responses": { "200": { "description": "ok" }, "401": { "description": "never" } } }
+    },
+    "/api/v1/notes": {
+      "post": {
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "text": { "type": "string" } } } } } },
+        "responses": { "201": { "description": "created" } }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": { "bearer": { "type": "http", "scheme": "bearer" } },
+    "schemas": {
+      "BaseRequest": {
+        "type": "object",
+        "required": [ "tenant_id" ],
+        "properties": {
+          "tenant_id": { "type": "string", "format": "uuid" },
+          "correlation-id": { "type": "string", "format": "uuid" }
+        }
+      },
+      "CreateInvoiceRequest": {
+        "allOf": [
+          { "$ref": "#/components/schemas/BaseRequest" },
+          {
+            "type": "object",
+            "required": [ "customerId", "amount" ],
+            "properties": {
+              "id": { "type": "string", "format": "uuid", "readOnly": true },
+              "customerId": { "type": "string", "format": "uuid" },
+              "amount": { "type": "number", "format": "double", "minimum": 0.5, "maximum": 50 },
+              "dueDate": { "type": "string", "format": "date" },
+              "currencyCode": { "type": "string", "minLength": 3, "maxLength": 3, "pattern": "^[A-Z]{3}$" },
+              "customer_name": { "type": "string", "maxLength": 12 },
+              "billing-address": { "type": "string", "minLength": 20, "maxLength": 40 },
+              "2fa_code": { "type": "string" },
+              "status": { "type": "string", "enum": [ "draft", "sent" ] },
+              "priority": { "type": "integer", "minimum": 3, "maximum": 7 },
+              "copies": { "type": "integer", "minimum": 250 },
+              "total": { "$ref": "#/components/schemas/Money" },
+              "website": { "type": "string", "format": "uri" },
+              "metadata": { "type": "object", "additionalProperties": { "type": "string" } },
+              "tags": { "type": "array", "items": { "type": "string" } },
+              "lines": { "type": "array", "items": { "$ref": "#/components/schemas/InvoiceLine" } },
+              "category": { "$ref": "#/components/schemas/Category" },
+              "shipTo": { "nullable": true, "allOf": [ { "$ref": "#/components/schemas/Api.Models.Address" } ] },
+              "payment": { "oneOf": [ { "$ref": "#/components/schemas/CardPayment" }, { "$ref": "#/components/schemas/BankPayment" } ] }
+            }
+          }
+        ]
+      },
+      "UpdateInvoiceRequest": {
+        "type": "object",
+        "required": [ "amount", "category" ],
+        "properties": {
+          "amount": { "type": "number" },
+          "accountId": { "type": "integer", "format": "int64" },
+          "category": { "$ref": "#/components/schemas/Category" },
+          "kind": { "$ref": "#/components/schemas/InvoiceKind" }
+        }
+      },
+      "Category": {
+        "type": "object",
+        "required": [ "name", "parent" ],
+        "properties": {
+          "name": { "type": "string" },
+          "parent": { "$ref": "#/components/schemas/Category" }
+        }
+      },
+      "InvoiceKind": { "type": "string", "enum": [ "Standard", "Proforma" ] },
+      "InvoiceLine": {
+        "type": "object",
+        "properties": {
+          "sku": { "type": "string" },
+          "quantity": { "type": "integer" },
+          "unitPrice": { "type": "number" }
+        }
+      },
+      "Api.Models.Address": {
+        "type": "object",
+        "properties": {
+          "street": { "type": "string" },
+          "city": { "type": "string" }
+        }
+      },
+      "Api.Models.PaymentRequest": {
+        "type": "object",
+        "properties": {
+          "reference": { "type": "string" },
+          "payment": { "$ref": "#/components/schemas/Payment" }
+        }
+      },
+      "Payment": { "oneOf": [ { "$ref": "#/components/schemas/CardPayment" }, { "$ref": "#/components/schemas/BankPayment" } ] },
+      "CardPayment": { "type": "object", "properties": { "cardNumber": { "type": "string" } } },
+      "BankPayment": { "type": "object", "properties": { "iban": { "type": "string" } } },
+      "Money": { "type": "string", "format": "decimal" },
+      "Invoice": { "type": "object", "properties": { "id": { "type": "string", "format": "uuid" } } }
+    }
+  }
+}

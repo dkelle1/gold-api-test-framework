@@ -21,6 +21,7 @@ namespace DemoShop.Tests.ProductService;
 /// Worked example of docs/tutorial/05-scaffold-and-promote-tests.md.
 /// </summary>
 [TestFixture]
+[RequiresServices("ProductService")]
 [AllureSuite("ProductService")]
 [AllureFeature("Browse by category")]
 public class ProductCategoryTests : BaseTest

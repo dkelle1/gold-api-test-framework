@@ -7,6 +7,7 @@ using ApiTestFramework.Core.Client;
 using ApiTestFramework.Core.Configuration;
 using DemoShop.Clients;
 using ApiTestFramework.Core.DI;
+using ApiTestFramework.Core.Preflight;
 using NUnit.Framework;
 using Serilog;
 
@@ -31,13 +32,18 @@ public class GlobalSetup
 
         Log.Information("=== Test Suite Starting ===");
 
-        // Load configuration
-        var config = ConfigurationProvider.GetTestConfiguration();
-        if (DotEnv.LoadedFrom is not null)
-            Log.Information("Loaded {Count} setting(s) from {File}", DotEnv.LoadedKeys.Count, DotEnv.LoadedFrom);
+        // Load configuration: service catalog -> appsettings -> environment overlay -> customer profile -> TEST_* variables
+        var config = ConfigurationProvider.Current;
+        Log.Information("{Sources}", ConfigurationProvider.Sources.Describe());
+        foreach (var missing in ConfigurationProvider.Sources.Missing)
+            Log.Warning("Configuration source not found: {Location} ({Note})", missing.Location, missing.Note);
         Log.Information("Environment: {Env}", config.Environment);
-        foreach (var (name, service) in config.Services)
-            Log.Information("{Service} URL: {Url}", name, service.BaseUrl);
+
+        // The services of this run: the whole catalog, or the customer profile selected with TEST_PROFILE.
+        // Tests marked [RequiresServices] for a service outside the profile are reported as skipped.
+        var catalog = ServiceCatalog.Current;
+        catalog.EnsureValid();
+        Log.Information("{Services}", catalog.Describe());
 
         // Initialize Autofac
         ContainerProvider.Initialize(builder =>
@@ -47,8 +53,11 @@ public class GlobalSetup
 
         Log.Information("=== Container initialized ===");
 
-        // Every response is checked against the committed OpenAPI contracts
-        // (appsettings.test.json: ContractValidation) — including the setup calls below
+        // One reachability probe per enabled service (appsettings.test.json: Preflight)
+        await ServicePreflight.RunAsync();
+
+        // Every response is checked against the committed OpenAPI contract of the service
+        // (services.catalog.json: Contract; appsettings.test.json: ContractValidation) — including the setup calls below
         ContractValidation.EnableFromConfiguration();
 
         // Acquire Bearer token via AuthService (direct call — no AllureStep context here)

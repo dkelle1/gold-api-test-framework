@@ -28,10 +28,18 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Content Include="appsettings.test.json">
+    <!-- settings + optional environment overlays (appsettings.test.<TEST_ENVIRONMENT>.json) -->
+    <Content Include="appsettings.test*.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <!-- the committed contracts, for contract validation (ContractValidation:Specs) -->
+    <!-- the service catalog (lowest configuration layer) and the customer profiles (TEST_PROFILE) -->
+    <Content Include="..\services.catalog.json" Link="services.catalog.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\profiles\*.json" LinkBase="profiles">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <!-- the committed contracts, for contract validation (ContractValidation:ContractsDirectory) -->
     <Content Include="..\DemoShop.Clients\swagger\*.json" LinkBase="swagger">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

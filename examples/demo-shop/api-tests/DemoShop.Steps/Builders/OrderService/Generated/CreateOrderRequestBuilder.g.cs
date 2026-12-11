@@ -6,6 +6,8 @@
 // </auto-generated>
 #nullable enable
 
+using System;
+using System.Collections.Generic;
 using Bogus;
 using DemoShop.Clients.OrderService;
 
@@ -70,7 +72,7 @@ public partial class CreateOrderRequestBuilder
 
     public CreateOrderRequestBuilder AddItem(OrderItemRequest value)
     {
-        _instance.Items.Add(value);
+        (_instance.Items ??= new List<OrderItemRequest>()).Add(value);
         return this;
     }
 
@@ -79,13 +81,13 @@ public partial class CreateOrderRequestBuilder
     {
         var nested = new OrderItemRequestBuilder();
         configure(nested);
-        _instance.Items.Add(nested.Build());
+        (_instance.Items ??= new List<OrderItemRequest>()).Add(nested.Build());
         return this;
     }
 
     public CreateOrderRequestBuilder ClearItems()
     {
-        _instance.Items.Clear();
+        _instance.Items?.Clear();
         return this;
     }
 

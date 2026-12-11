@@ -9,6 +9,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>ApiTestFramework.Contracts</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <Description>OpenAPI contract validation for API tests built on ApiTestFramework.Core: checks every response against the committed contract and reports contract coverage.</Description>
   </PropertyGroup>
 
   <ItemGroup>

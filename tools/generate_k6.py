@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """
-Generate k6 load-test scripts from the committed OpenAPI specs.
+Generate k6 load-test scripts from the committed OpenAPI contracts.
 
 Usage:
     python3 tools/generate_k6.py
+    python3 tools/generate_k6.py --check    # exit 1 when the committed scripts are stale
 
-Output (perf/k6/):
-    product-service.js   — CRUD load scenario for ProductService
-    order-service.js     — CRUD load scenario for OrderService (seeds a product)
-    auth-service.js      — register/login scenario for AuthService
+Output (the "k6" output directory of the tools config):
+    <service>-service.js — one scenario per catalog service (chained CRUD flow;
+                           register + login for the token issuer)
     all-services.js      — combined scenario exercising everything
 
 Run (requires k6 — https://k6.io):
-    k6 run perf/k6/product-service.js                         # smoke profile
-    k6 run -e PROFILE=load perf/k6/all-services.js            # 20 VUs ramp
-    k6 run -e PROFILE=stress -e AUTH_BASE_URL=http://host:5300 perf/k6/order-service.js
+    k6 run <k6 dir>/<service>-service.js                       # smoke profile
+    k6 run -e PROFILE=load <k6 dir>/all-services.js            # 20 VUs ramp
+    k6 run -e PROFILE=stress -e <KEY>_BASE_URL=http://host:port <k6 dir>/<service>-service.js
 
 Profiles (selectable via -e PROFILE=...):
     smoke  —  2 VUs, 30s          (default; CI-friendly sanity check)
@@ -22,26 +22,34 @@ Profiles (selectable via -e PROFILE=...):
     stress — ramp to 100 VUs, 6m  (find the breaking point)
 
 Each script:
-  - registers a unique user in setup() and reuses the JWT for all VUs
+  - registers a unique user in setup() and reuses the token for all VUs
+    (no token issuer with a register/login operation in the catalog: the
+    token is taken from -e TOKEN=...)
   - chains CRUD flows (create → read → update → delete) with per-endpoint checks
   - resolves cross-service foreign keys at any nesting depth
-    (e.g. order.items[].productId → creates a product)
+    (a `parentId` field is satisfied by creating a `parents` resource first)
   - enforces thresholds: p95 latency and error-rate budgets
+
+The whole service catalog is generated - customer profiles and TEST_* overrides
+are ignored - and the output is deterministic.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
-import os
+import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from openapi_common import (  # noqa: E402
-    K6_DIR, SERVICES, Endpoint, Service, configure_console,
-    crud_sort_key, discover_auth_flow, example_body, example_param_value,
-    find_foreign_keys, find_payload_field, get_at_path, load_all, resource_of,
-    singular,
+    EXIT_OK, AuthFlow, Endpoint, ExampleHints, Service, ToolError, ToolsContext,
+    add_common_arguments,
+    configure_console, crud_sort_key, discover_auth_flow, display_path, example_body,
+    example_param_value, find_foreign_keys, find_payload_field, get_at_path, load_context,
+    report_stale, resource_of, run_cli, singular, stale_generated_files, write_generated_files,
 )
 
 HEADER = """\
@@ -86,19 +94,66 @@ def env_url_decl(service: Service) -> str:
             f"__ENV.{service.env_var} || {js_string(service.default_base_url)};")
 
 
-def auth_setup_js(auth_service: Service, token_path: list[str]) -> str:
-    """JS for setup(): register a unique user, return the bearer token."""
-    accessor = "".join(f".{p}" for p in token_path)
+_JS_IDENTIFIER = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
+
+
+def js_key(name: str) -> str:
+    """An object key: bare when it is a valid identifier, quoted otherwise."""
+    return name if _JS_IDENTIFIER.match(name) else json.dumps(name)
+
+
+def js_literal(value: object) -> str:
+    """A JS literal; strings are single-quoted like the rest of the generated code."""
+    if isinstance(value, str):
+        escaped = value.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
+        return f"'{escaped}'"
+    return json.dumps(value)
+
+
+@dataclass
+class TokenSource:
+    """How the generated scripts obtain their bearer token."""
+    service: Service | None          # token issuer, None = token passed with -e TOKEN=...
+    spec: dict | None = None
+    flow: AuthFlow | None = None
+
+    @property
+    def registers(self) -> bool:
+        return self.flow is not None and (
+            self.flow.register_endpoint or self.flow.login_endpoint) is not None
+
+
+def auth_setup_js(source: TokenSource, hints: ExampleHints) -> str:
+    """JS for setup(): register a unique user, return the bearer token. The
+    payload follows the register schema of the token issuer; without such an
+    operation the token comes from the k6 environment (-e TOKEN=...)."""
+    if not source.registers:
+        return """\
+function obtainToken() {
+  // no token issuer with a register/login operation in the catalog
+  if (!__ENV.TOKEN) {
+    throw new Error('pass the bearer token: k6 run -e TOKEN=<token> ...');
+  }
+  return __ENV.TOKEN;
+}
+"""
+    register = source.flow.register_endpoint or source.flow.login_endpoint
+    accessor = "".join(f".{p}" for p in source.flow.token_json_path)
+    entries = []
+    for key, value in (example_body(source.spec, register, hints) or {}).items():
+        if "username" in key.lower():
+            rendered = "`perf_user_${uniq}`"
+        elif "email" in key.lower():
+            rendered = "`perf_user_${uniq}@example.com`"
+        else:
+            rendered = js_literal(value)
+        entries.append(f"    {js_key(key)}: {rendered},\n")
     return f"""\
 function obtainToken() {{
   const uniq = `${{Date.now()}}_${{Math.floor(Math.random() * 1e6)}}`;
   const registerPayload = JSON.stringify({{
-    username: `perf_user_${{uniq}}`,
-    email: `perf_user_${{uniq}}@example.com`,
-    password: 'P@ssw0rd_123!',
-    role: 'User',
-  }});
-  const res = http.post(`${{{base_url_const(auth_service)}}}/api/auth/register`, registerPayload, {{
+{"".join(entries)}  }});
+  const res = http.post(`${{{base_url_const(source.service)}}}{register.path}`, registerPayload, {{
     headers: {{ 'Content-Type': 'application/json' }},
   }});
   if (res.status !== 201 && res.status !== 200) {{
@@ -110,7 +165,8 @@ function obtainToken() {{
 
 
 def k6_path_expr(endpoint: Endpoint, spec: dict, id_var: str | None,
-                 payload_var: str | None, create_payload: dict | None) -> str:
+                 payload_var: str | None, create_payload: dict | None,
+                 hints: ExampleHints) -> str:
     """Build a JS template-literal path, substituting path params.
 
     {id}      → ${<id_var>} when a captured id is available
@@ -127,7 +183,7 @@ def k6_path_expr(endpoint: Endpoint, spec: dict, id_var: str | None,
         elif payload_var and field is not None:
             path = path.replace(placeholder, f"${{{payload_var}{_js_accessor(field)}}}")
         else:
-            path = path.replace(placeholder, str(example_param_value(spec, param)))
+            path = path.replace(placeholder, str(example_param_value(spec, param, hints)))
     return path
 
 
@@ -137,7 +193,7 @@ def _js_accessor(path: tuple) -> str:
 
 
 def crud_flow_js(service: Service, spec: dict, endpoints: list[Endpoint],
-                 fk_seeds: dict[str, str]) -> str:
+                 fk_seeds: dict[str, str], hints: ExampleHints) -> str:
     """Emit a group() per resource with a chained CRUD flow."""
     by_resource: dict[str, list[Endpoint]] = {}
     for ep in endpoints:
@@ -153,11 +209,11 @@ def crud_flow_js(service: Service, spec: dict, endpoints: list[Endpoint],
         payload: dict | None = None
 
         if create_ep is not None:
-            payload = example_body(spec, create_ep) or {}
+            payload = example_body(spec, create_ep, hints) or {}
             payload_var = "createPayload"
             payload_js = json.dumps(payload, indent=2)
             # splice seeded foreign keys at any depth
-            # (e.g. items[].productId from setup data)
+            # (e.g. lines[].parentId from setup data)
             for fk_path, fk_field, _ in find_foreign_keys(payload):
                 if fk_field in fk_seeds:
                     payload_js = payload_js.replace(
@@ -169,7 +225,7 @@ def crud_flow_js(service: Service, spec: dict, endpoints: list[Endpoint],
         for ep in eps:
             label = f"{ep.method} {ep.path}"
             expected = ep.success_status or 200
-            path_expr = k6_path_expr(ep, spec, id_var, payload_var, payload)
+            path_expr = k6_path_expr(ep, spec, id_var, payload_var, payload, hints)
             url = f"`${{{base_url_const(service)}}}{path_expr}`"
             var = "res"
             if ep.method == "POST":
@@ -177,7 +233,7 @@ def crud_flow_js(service: Service, spec: dict, endpoints: list[Endpoint],
                     f"    let {var} = http.post({url}, "
                     f"JSON.stringify({payload_var}), params);")
             elif ep.method in ("PUT", "PATCH"):
-                update_payload = json.dumps(example_body(spec, ep) or {})
+                update_payload = json.dumps(example_body(spec, ep, hints) or {})
                 lines.append(
                     f"    {var} = http.{ep.method.lower()}({url}, "
                     f"JSON.stringify({update_payload}), params);")
@@ -202,8 +258,8 @@ def crud_flow_js(service: Service, spec: dict, endpoints: list[Endpoint],
 
 
 def fk_seed_setup(service: Service, spec: dict, endpoints: list[Endpoint],
-                  all_specs: list) -> tuple[str, dict[str, str]]:
-    """For foreign-key fields (productId, ...) in this service's create payloads,
+                  all_specs: list, hints: ExampleHints) -> tuple[str, dict[str, str]]:
+    """For foreign-key fields (parentId, ...) in this service's create payloads,
     emit setup() code that creates the dependency via its owning service.
 
     Returns (setup_js, {field_name: js_expression_reading_seeded_id})."""
@@ -211,7 +267,7 @@ def fk_seed_setup(service: Service, spec: dict, endpoints: list[Endpoint],
     for ep in endpoints:
         if ep.method != "POST":
             continue
-        body = example_body(spec, ep) or {}
+        body = example_body(spec, ep, hints) or {}
         for _, field_name, pool in find_foreign_keys(body):
             needed[field_name] = pool
 
@@ -224,7 +280,7 @@ def fk_seed_setup(service: Service, spec: dict, endpoints: list[Endpoint],
                  if e.method == "POST" and resource_of(e.path) == pool), None)
             if create is None:
                 continue
-            seed_payload = json.dumps(example_body(other_spec, create) or {})
+            seed_payload = json.dumps(example_body(other_spec, create, hints) or {})
             setup_lines.append(f"""\
   // seed dependency: {field_name} ← {other_service.name} {create.method} {create.path}
   const seedRes_{field_name} = http.post(
@@ -241,22 +297,24 @@ def fk_seed_setup(service: Service, spec: dict, endpoints: list[Endpoint],
 
 
 def generate_service_script(service: Service, spec: dict, endpoints: list[Endpoint],
-                            all_specs: list, auth_service: Service,
-                            token_path: list[str]) -> str:
-    url_decls = {env_url_decl(auth_service), env_url_decl(service)}
-    setup_seed_js, seeds = fk_seed_setup(service, spec, endpoints, all_specs)
+                            all_specs: list, source: TokenSource,
+                            hints: ExampleHints) -> str:
+    url_decls = {env_url_decl(service)}
+    if source.registers:
+        url_decls.add(env_url_decl(source.service))
+    setup_seed_js, seeds = fk_seed_setup(service, spec, endpoints, all_specs, hints)
     # fk seeding may call other services — declare their URLs too
     for other_service, _, _ in all_specs:
         if base_url_const(other_service) in setup_seed_js:
             url_decls.add(env_url_decl(other_service))
 
-    body = crud_flow_js(service, spec, endpoints, seeds)
+    body = crud_flow_js(service, spec, endpoints, seeds, hints)
 
     return f"""{HEADER}
 {chr(10).join(sorted(url_decls))}
 
 {PROFILES_JS}
-{auth_setup_js(auth_service, token_path)}
+{auth_setup_js(source, hints)}
 export function setup() {{
   const token = obtainToken();
   const data = {{ token }};
@@ -277,15 +335,37 @@ export default function (data) {{
 """
 
 
-def generate_auth_script(service: Service, spec: dict,
-                         endpoints: list[Endpoint], token_path: list[str]) -> str:
-    """Auth service is special: the scenario itself is register + login."""
-    flow = discover_auth_flow(spec, endpoints)
-    accessor = "".join(f".{p}" for p in token_path)
+def _credential_entries(body: dict) -> str:
+    """Object literal entries of a register/login payload that reuse the
+    `username` / `password` constants of the scenario."""
+    entries = []
+    for key, value in body.items():
+        lowered = key.lower()
+        if "username" in lowered:
+            entries.append("username" if key == "username" else f"{js_key(key)}: username")
+        elif "email" in lowered:
+            entries.append(f"{js_key(key)}: `${{username}}@example.com`")
+        elif "password" in lowered:
+            entries.append("password" if key == "password" else f"{js_key(key)}: password")
+        else:
+            entries.append(f"{js_key(key)}: {js_literal(value)}")
+    return ", ".join(entries)
+
+
+def generate_auth_script(service: Service, spec: dict, flow: AuthFlow,
+                         hints: ExampleHints) -> str:
+    """The token issuer is special: the scenario itself is register + login,
+    with payloads that follow its request schemas."""
+    accessor = "".join(f".{p}" for p in flow.token_json_path)
     reg = flow.register_endpoint
     login = flow.login_endpoint
-    reg_status = (reg.success_status if reg else 201) or 201
-    login_status = (login.success_status if login else 200) or 200
+    reg_status = reg.success_status or 201
+    login_status = login.success_status or 200
+    reg_body = example_body(spec, reg, hints) or {}
+    login_body = example_body(spec, login, hints) or {}
+    password = next((value for body in (reg_body, login_body) for key, value in body.items()
+                     if "password" in key.lower() and isinstance(value, str)),
+                    hints.lookup("password", "string")[1])
     return f"""{HEADER}
 {env_url_decl(service)}
 
@@ -294,16 +374,16 @@ export default function () {{
   const uniq = `${{__VU}}_${{__ITER}}_${{Date.now()}}`;
   const headers = {{ 'Content-Type': 'application/json' }};
   const username = `perf_user_${{uniq}}`;
-  const password = 'P@ssw0rd_123!';
+  const password = {js_literal(password)};
 
   group('register + login', () => {{
-    const regRes = http.post(`${{{base_url_const(service)}}}{reg.path if reg else '/api/auth/register'}`,
-      JSON.stringify({{ username, email: `${{username}}@example.com`, password, role: 'User' }}),
+    const regRes = http.post(`${{{base_url_const(service)}}}{reg.path}`,
+      JSON.stringify({{ {_credential_entries(reg_body)} }}),
       {{ headers }});
     check(regRes, {{ {js_string(f'POST register → {reg_status}')}: (r) => r.status === {reg_status} }}) || errorRate.add(1);
 
-    const loginRes = http.post(`${{{base_url_const(service)}}}{login.path if login else '/api/auth/login'}`,
-      JSON.stringify({{ username, password }}),
+    const loginRes = http.post(`${{{base_url_const(service)}}}{login.path}`,
+      JSON.stringify({{ {_credential_entries(login_body)} }}),
       {{ headers }});
     const loginOk = check(loginRes, {{
       {js_string(f'POST login → {login_status}')}: (r) => r.status === {login_status},
@@ -317,24 +397,24 @@ export default function () {{
 """
 
 
-def generate_combined_script(all_specs: list, auth_service: Service,
-                             token_path: list[str]) -> str:
+def generate_combined_script(all_specs: list, source: TokenSource,
+                             hints: ExampleHints) -> str:
     url_decls = sorted({env_url_decl(s) for s, _, _ in all_specs})
     groups: list[str] = []
     seed_blocks: list[str] = []
     for service, spec, endpoints in all_specs:
-        if service.is_auth_issuer:
-            continue
-        seed_js, seeds = fk_seed_setup(service, spec, endpoints, all_specs)
+        if source.registers and service is source.service:
+            continue    # the token issuer is exercised by obtainToken()
+        seed_js, seeds = fk_seed_setup(service, spec, endpoints, all_specs, hints)
         if seed_js:
             seed_blocks.append(seed_js)
-        groups.append(crud_flow_js(service, spec, endpoints, seeds))
+        groups.append(crud_flow_js(service, spec, endpoints, seeds, hints))
 
     return f"""{HEADER}
 {chr(10).join(url_decls)}
 
 {PROFILES_JS}
-{auth_setup_js(auth_service, token_path)}
+{auth_setup_js(source, hints)}
 export function setup() {{
   const token = obtainToken();
   const data = {{ token }};
@@ -355,31 +435,60 @@ export default function (data) {{
 """
 
 
-def main() -> None:
-    configure_console()
-    all_specs = load_all()
-    auth_entry = next(((s, sp, eps) for s, sp, eps in all_specs if s.is_auth_issuer), None)
-    if auth_entry is None:
-        raise SystemExit('no auth-issuer service in the tools config ("authIssuer": true)')
-    auth_service, auth_spec, auth_endpoints = auth_entry
-    token_path = discover_auth_flow(auth_spec, auth_endpoints).token_json_path
+def script_name(service: Service) -> str:
+    return f"{service.name.replace('Service', '').lower()}-service.js"
 
-    K6_DIR.mkdir(parents=True, exist_ok=True)
 
+def generate_scripts(ctx: ToolsContext) -> dict[Path, str]:
+    """{file: content} of every k6 script for the whole catalog."""
+    hints = ctx.hints
+    all_specs = ctx.load_all()
+
+    source = TokenSource(service=None)
+    issuer_entry = next(((s, sp, eps) for s, sp, eps in all_specs if s.is_auth_issuer), None)
+    if issuer_entry is not None:
+        issuer, issuer_spec, issuer_endpoints = issuer_entry
+        source = TokenSource(issuer, issuer_spec, discover_auth_flow(issuer_spec, issuer_endpoints))
+
+    k6_dir = ctx.config.k6_dir
+    files: dict[Path, str] = {}
     for service, spec, endpoints in all_specs:
-        fname = f"{service.name.replace('Service', '').lower()}-service.js"
-        if service.is_auth_issuer:
-            script = generate_auth_script(service, spec, endpoints, token_path)
+        path = k6_dir / script_name(service)
+        if path in files or path.name == "all-services.js":
+            raise ToolError(f"k6 script name {path.name} of service {service.name} is already "
+                            "taken by another service - rename one of them in the catalog")
+        flow = source.flow if service is source.service else None
+        if flow is not None and flow.register_endpoint and flow.login_endpoint:
+            files[path] = generate_auth_script(service, spec, flow, hints)
         else:
-            script = generate_service_script(
-                service, spec, endpoints, all_specs, auth_service, token_path)
-        (K6_DIR / fname).write_text(script, encoding="utf-8")
-        print(f"[k6] wrote {os.path.relpath(K6_DIR / fname)}")
+            files[path] = generate_service_script(service, spec, endpoints, all_specs, source, hints)
 
-    combined = generate_combined_script(all_specs, auth_service, token_path)
-    (K6_DIR / "all-services.js").write_text(combined, encoding="utf-8")
-    print(f"[k6] wrote {os.path.relpath(K6_DIR / 'all-services.js')}")
+    files[k6_dir / "all-services.js"] = generate_combined_script(all_specs, source, hints)
+    return files
+
+
+def main(argv: list[str] | None = None, environ: dict | None = None) -> int:
+    configure_console()
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    add_common_arguments(parser, profile=False, service=False)
+    parser.add_argument("--check", action="store_true",
+                        help="write nothing; exit 1 and list the scripts that are missing or "
+                             "differ from what would be generated")
+    args = parser.parse_args(argv)
+
+    # generators always cover the whole catalog as committed: no profile, no TEST_* overrides
+    ctx = load_context(args.config, environ=environ, catalog_only=True)
+    files = generate_scripts(ctx)
+
+    if args.check:
+        return report_stale("generate_k6.py", stale_generated_files(files), len(files))
+
+    write_generated_files(files)
+    for path in files:
+        print(f"[k6] wrote {display_path(path)}")
+    return EXIT_OK
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(run_cli(main))

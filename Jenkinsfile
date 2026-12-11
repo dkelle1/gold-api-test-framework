@@ -1,8 +1,21 @@
 pipeline {
-    // Run on the Jenkins controller which has Docker socket access
-    agent { label 'built-in' }
+    // Needs an agent with Docker. The default is the controller ('built-in'), which is fine for a
+    // single-team setup; with several teams or customer networks set AGENT_LABEL to a dedicated agent.
+    agent { label "${params.AGENT_LABEL ?: 'built-in'}" }
+
+    parameters {
+        string(name: 'AGENT_LABEL', defaultValue: 'built-in',
+               description: 'Label of the Jenkins agent to run on (needs Docker)')
+        string(name: 'PROFILE', defaultValue: '',
+               description: 'Customer profile (TEST_PROFILE): profiles/<name>.json next to the tests. Empty = the whole service catalog')
+        string(name: 'FILTER', defaultValue: '',
+               description: 'NUnit filter for the example suite, e.g. TestCategory=OrderService. Empty = all tests')
+    }
 
     environment {
+        // Passed to the tests as environment variables, never interpolated into shell commands
+        CUSTOMER_PROFILE                 = "${params.PROFILE ?: ''}"
+        NUNIT_FILTER                     = "${params.FILTER ?: ''}"
         DOTNET_CLI_TELEMETRY_OPTOUT      = '1'
         DOTNET_NOLOGO                    = '1'
         DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
@@ -70,8 +83,12 @@ pipeline {
                         -c Release --no-build \\
                         --logger "trx;LogFileName=framework.trx" \\
                         --results-directory ${TEST_RESULTS_DIR}
+                    # the profile applies to the product suite only, not to the framework's own tests
+                    if [ -n "\$CUSTOMER_PROFILE" ]; then export TEST_PROFILE="\$CUSTOMER_PROFILE"; fi
+                    set --
+                    if [ -n "\$NUNIT_FILTER" ]; then set -- --filter "\$NUNIT_FILTER"; fi
                     dotnet test examples/demo-shop/api-tests/DemoShop.Tests/DemoShop.Tests.csproj \\
-                        -c Release --no-build \\
+                        -c Release --no-build "\$@" \\
                         --logger "trx;LogFileName=results.trx" \\
                         --results-directory ${TEST_RESULTS_DIR}
                     # Allure.NUnit 2.12.x writes results relative to the test assembly dir.

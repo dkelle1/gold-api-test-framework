@@ -21,6 +21,7 @@ namespace DemoShop.Tests.EndToEnd;
 /// Flows: examples/demo-shop/api-tests/flows/customer-journey.md (FLOW-SHOP-01, FLOW-SHOP-02).
 /// </summary>
 [TestFixture]
+[RequiresServices("AuthService", "ProductService", "OrderService")]
 [AllureSuite("End-to-end")]
 [AllureFeature("Customer journey")]
 public class CustomerJourneyTests : BaseTest

@@ -1,5 +1,3 @@
-using System.Text.Json;
-using ApiTestFramework.Generator.Cli;
 using ApiTestFramework.OpenApi.Generator;
 using ApiTestFramework.OpenApi.Loader;
 
@@ -7,117 +5,131 @@ using ApiTestFramework.OpenApi.Loader;
 // ApiTestFramework.Generator.Cli
 //
 // Regenerates test artifacts of ONE consumer project from its offline
-// swagger files, as described by a generator config file (generator.json):
+// contracts, as described by a generator config file (generator.json):
 //   1. Fluent test-data builders (*.g.cs, partial classes)
 //   2. Test class scaffolds      (*.cs.txt, promoted to .cs by hand)
 //
-// Usage:
-//   dotnet run --project framework/src/ApiTestFramework.Generator.Cli -- --config <path/to/generator.json>
-//
 // All paths inside the config are relative to the config file, so the tool
 // knows nothing about any particular product. See docs/framework/generators.md.
+// The work is done by GeneratorRunner (ApiTestFramework.OpenApi).
 // ============================================================================
 
-var configPath = ParseConfigPath(args);
+const string usage = """
+    Usage:
+      ApiTestFramework.Generator.Cli [--config <generator.json>] [--service <name>]... [--check] [--strict]
+      ApiTestFramework.Generator.Cli normalize <contract.(json|yaml)> [<output.json>]
+
+    Options:
+      -c, --config <path>    generator config (default: generator.json in the current directory)
+      -s, --service <name>   only this service; repeat or separate with commas
+          --check            write nothing; exit 1 when generated files differ from the contracts
+          --strict           treat every problem the OpenAPI reader reports as an error
+      -h, --help             this text
+
+    normalize                converts a YAML and/or OpenAPI 3.1 contract to OpenAPI 3.0 JSON
+                             (the format the Python tools read); prints to stdout without <output.json>
+
+    Exit codes: 0 ok, 1 contract error or stale files, 2 usage or configuration error.
+    """;
+
+if (args.Length > 0 && args[0] == "normalize")
+    return Normalize(args.Skip(1).ToArray());
+
+string? configPath = null;
+var services = new List<string>();
+var check = false;
+bool? strict = null;
+
+for (var i = 0; i < args.Length; i++)
+{
+    switch (args[i])
+    {
+        case "-h" or "--help":
+            Console.WriteLine(usage);
+            return 0;
+        case "-c" or "--config" when i + 1 < args.Length:
+            configPath = args[++i];
+            break;
+        case "-s" or "--service" when i + 1 < args.Length:
+            services.AddRange(args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+            break;
+        case "--check":
+            check = true;
+            break;
+        case "--strict":
+            strict = true;
+            break;
+        case "generate":
+            break;
+        default:
+            Console.Error.WriteLine($"Unknown argument: {args[i]}");
+            Console.Error.WriteLine(usage);
+            return 2;
+    }
+}
+
+// Convenience: a generator.json in the current directory
+configPath ??= File.Exists("generator.json") ? "generator.json" : null;
 if (configPath is null)
 {
-    Console.Error.WriteLine("Usage: ApiTestFramework.Generator.Cli --config <generator.json>");
+    Console.Error.WriteLine(usage);
     return 2;
 }
 
-configPath = Path.GetFullPath(configPath);
-if (!File.Exists(configPath))
+return GeneratorRunner.Run(new GeneratorRunOptions
 {
-    Console.Error.WriteLine($"Config file not found: {configPath}");
-    return 2;
-}
+    ConfigPath = configPath,
+    Services = services,
+    Check = check,
+    Strict = strict,
+    Output = Console.Out,
+    Error = Console.Error
+}).ExitCode;
 
-var config = JsonSerializer.Deserialize<GeneratorConfig>(
-    File.ReadAllText(configPath),
-    new JsonSerializerOptions { PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip })
-    ?? throw new InvalidOperationException($"Empty generator config: {configPath}");
-
-var errors = config.Validate();
-if (errors.Count > 0)
+static int Normalize(string[] arguments)
 {
-    foreach (var error in errors)
-        Console.Error.WriteLine($"Invalid config: {error}");
-    return 2;
-}
-
-var baseDir = Path.GetDirectoryName(configPath)!;
-string Resolve(string relative) => Path.GetFullPath(Path.Combine(baseDir, relative));
-string Rel(string path) => Path.GetRelativePath(baseDir, path).Replace('\\', '/');
-
-Console.WriteLine($"Config: {configPath}");
-
-var totalBuilders = 0;
-var totalTestCases = 0;
-
-foreach (var service in config.Services)
-{
-    var swaggerPath = Resolve(Path.Combine(config.SwaggerDir, service.Swagger));
-    if (!File.Exists(swaggerPath))
+    if (arguments.Length is < 1 or > 2 || arguments[0].StartsWith('-'))
     {
-        Console.Error.WriteLine($"[{service.Name}] SKIPPED — swagger file not found: {swaggerPath}");
-        continue;
+        Console.Error.WriteLine("Usage: ApiTestFramework.Generator.Cli normalize <contract.(json|yaml)> [<output.json>]");
+        return 2;
     }
 
-    var document = OpenApiSpecLoader.LoadFromFile(swaggerPath);
-
-    // --- 1. Builders from request schemas -----------------------------------
-    if (config.Builders is { } builders)
+    var input = Path.GetFullPath(arguments[0]);
+    if (!File.Exists(input))
     {
-        var files = BuilderScaffolder.GenerateBuilders(
-            SchemaExtractor.GetRequestSchemas(document),
-            dtoNamespace: builders.DtoNamespace.ForService(service.Name),
-            builderNamespace: builders.Namespace.ForService(service.Name),
-            sourceName: Rel(swaggerPath),
-            regenerateHint: config.RegenerateHint);
-
-        var outDir = Resolve(builders.OutputDir.ForService(service.Name));
-        Directory.CreateDirectory(outDir);
-
-        // Remove stale generated files so deleted schemas disappear
-        foreach (var stale in Directory.GetFiles(outDir, "*.g.cs"))
-            File.Delete(stale);
-
-        foreach (var (fileName, content) in files)
-            File.WriteAllText(Path.Combine(outDir, fileName), content);
-
-        Console.WriteLine($"[{service.Name}] {files.Count} builder(s) -> {Rel(outDir)}");
-        totalBuilders += files.Count;
+        Console.Error.WriteLine($"Contract file not found: {input}");
+        return 2;
     }
 
-    // --- 2. Test scaffolds ---------------------------------------------------
-    if (config.Scaffolds is { } scaffolds)
+    try
     {
-        var testCases = TestCaseScaffolder.GenerateTestCases(OpenApiSpecLoader.GetEndpoints(document), service.Name);
-        var testClass = TestCaseScaffolder.GenerateCSharpTestClass(
-            testCases, scaffolds.Namespace.ForService(service.Name));
+        var text = File.ReadAllText(input);
+        var normalized = OpenApiSpecNormalizer.Normalize(text, markAnonymousOperations: false);
 
-        var outDir = Resolve(scaffolds.OutputDir.ForService(service.Name));
-        Directory.CreateDirectory(outDir);
-        // .cs.txt by default: scaffolds are templates, promoted to .cs by hand
-        var scaffoldPath = Path.Combine(outDir, $"{service.Name}GeneratedTests{scaffolds.FileExtension}");
-        File.WriteAllText(scaffoldPath, testClass);
+        // Read the result back, so a file that is written is a file the generators accept.
+        var loaded = OpenApiSpecLoader.Parse(normalized.Json, input);
+        foreach (var warning in loaded.Warnings.Concat(normalized.Notes).Distinct())
+            Console.Error.WriteLine($"warning: {warning}");
 
-        Console.WriteLine($"[{service.Name}] {testCases.Count} test case(s) -> {Rel(scaffoldPath)}");
-        totalTestCases += testCases.Count;
+        if (arguments.Length == 2)
+        {
+            var output = Path.GetFullPath(arguments[1]);
+            Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+            File.WriteAllText(output, normalized.Json + Environment.NewLine);
+            Console.Error.WriteLine(
+                $"OpenAPI {normalized.SourceVersion}{(normalized.Converted ? " -> 3.0.3" : string.Empty)}: " +
+                $"{loaded.Document.Paths.Count} path(s) -> {output}");
+        }
+        else
+        {
+            Console.Out.WriteLine(normalized.Json);
+        }
+
+        return 0;
     }
-}
-
-Console.WriteLine();
-Console.WriteLine($"Done: {totalBuilders} builders, {totalTestCases} test cases scaffolded.");
-return 0;
-
-static string? ParseConfigPath(string[] args)
-{
-    for (var i = 0; i < args.Length; i++)
+    catch (InvalidOperationException ex)
     {
-        if (args[i] is "--config" or "-c" && i + 1 < args.Length)
-            return args[i + 1];
+        Console.Error.WriteLine(ex.Message);
+        return 1;
     }
-    // Convenience: a generator.json in the current directory
-    return File.Exists("generator.json") ? "generator.json" : null;
 }

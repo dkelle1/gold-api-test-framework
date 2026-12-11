@@ -8,9 +8,11 @@ from one place, decided in this order (the **last** auth-related builder call wi
 | 1 | `.WithoutAuth()` — no auth header at all (neither `Authorization` nor the provider's header) | 401 tests |
 | 2 | `.AsIdentity("name")` — the token stored for that identity in `TokenProvider` | per-request roles / users |
 | 3 | an explicit header: `.WithBearerToken(raw)` or `.WithHeader("Authorization", ...)` | ad-hoc tokens, malformed tokens |
-| 4 | the active **authentication provider** (configured once) | everything else |
+| 4 | the **authentication provider** of the service, or the global one (configured once) | everything else |
 
 - [Authentication modes (providers)](#authentication-modes)
+- [A dedicated authorization service](#a-dedicated-authorization-service)
+- [Per-service authentication](#per-service-authentication)
 - [Multiple identities](#multiple-identities)
 - [Per-request control](#per-request-control)
 - [Binding an identity to a step class](#binding-an-identity-to-a-step-class)
@@ -21,8 +23,9 @@ from one place, decided in this order (the **last** auth-related builder call wi
 ## Authentication modes
 
 The provider is selected by the `Authentication` section of `appsettings.test.json` and asked for a
-header on **every** `RequestBuilder.Build()`. Secrets belong in environment variables
-(`TEST_Authentication__<Key>`), never in committed JSON.
+header on **every** `RequestBuilder.Build()` — except for requests marked `.WithoutAuth()`, which never
+reach the provider, so an unavailable token endpoint does not break anonymous tests. Secrets belong in
+environment variables (`TEST_Authentication__<Key>`), never in committed JSON.
 
 | Mode | Use case | Code you write |
 |------|----------|----------------|
@@ -71,6 +74,14 @@ export TEST_Authentication__OAuth2__ClientSecret="<from the CI secret store>"
 ```
 
 The token is requested on first use, cached, and refreshed `RefreshSkewSeconds` before it expires.
+
+| Key | Meaning |
+|-----|---------|
+| `TokenUrl` | absolute token endpoint |
+| `Service` + `TokenPath` | instead of `TokenUrl`: the endpoint is `{Services:<Service>:BaseUrl}{TokenPath}` (`TokenPath` defaults to `/connect/token`) |
+| `ClientId`, `ClientSecret`, `Scope`, `Audience` | the client-credentials request; keep `ClientSecret` in the environment |
+| `Headers` | extra headers of the token request; the tenant header is added automatically when `Tenant:Value` is set |
+| `RefreshSkewSeconds` | seconds before expiry at which the cached token is refreshed |
 
 ### Mode `ApiKey`
 
@@ -131,6 +142,56 @@ AuthenticationContext.Provider = new DelegateAuthenticationProvider(() => MySess
 
 Returning `null` from a provider means "send no header".
 
+## A dedicated authorization service
+
+When one service of the product issues the tokens for all the others, register it in the catalog and
+name it instead of hard-coding its URL:
+
+```jsonc
+// appsettings.test.json
+"Authentication": {
+  "Mode": "OAuth2ClientCredentials",
+  "OAuth2": { "Service": "IdentityService", "TokenPath": "/connect/token", "ClientId": "api-tests" }
+},
+"Tenant": { "HeaderName": "X-Tenant-Id" }
+```
+
+```jsonc
+// profiles/acme.json
+"Profile": { "BaseUrlTemplate": "https://{key}.acme.example.com" },
+"Tenant": { "Value": "acme" }
+```
+
+```bash
+export TEST_Authentication__OAuth2__ClientSecret="<from the secret store>"
+```
+
+The token endpoint then follows the environment and the customer profile, and the token request
+carries the tenant header. When the authorization service needs a login flow instead (user and
+password, a registration call), keep `SessionToken` mode and perform that flow once in the global
+setup, as the demo shop does.
+
+## Per-service authentication
+
+A service that authenticates differently from the rest gets its own section. Only the keys that differ
+are needed; everything else is inherited from the global `Authentication` section:
+
+```jsonc
+"Authentication": { "Mode": "OAuth2ClientCredentials", "OAuth2": { "Service": "IdentityService", "ClientId": "api-tests", "Scope": "api" } },
+"Services": {
+  "PartnerGateway": { "Authentication": { "Mode": "ApiKey", "HeaderName": "X-Partner-Key" } },
+  "ReportingService": { "Authentication": { "OAuth2": { "Scope": "reporting.read" } } }
+}
+```
+
+```bash
+export TEST_Services__PartnerGateway__Authentication__ApiKey="<secret>"
+```
+
+The client of that service applies its own provider when it sends the request, so step classes and
+tests stay the same. `.WithoutAuth()`, `.AsIdentity(...)` and explicit headers work as for any other
+service.
+
 ## Multiple identities
 
 `TokenProvider` stores tokens by identity name (case-insensitive). The unnamed calls use the
@@ -168,7 +229,7 @@ so it lives in the consumer's steps and `GlobalSetup`; the framework only stores
 // 401 — no credentials at all
 RequestBuilder.Create().WithMethod(Method.Get).WithPath("/api/products").WithoutAuth();
 
-// as a named identity
+// as a named identity — sent in the provider's header with its scheme
 RequestFactory.Delete("/api/products/42").AsIdentity("admin");
 
 // with a raw or deliberately broken token
@@ -191,7 +252,10 @@ and [tutorial chapter 6](../tutorial/06-authentication-and-identities.md).
 
 ## Notes
 
-- Tokens show up in Allure request attachments — see [core.md](core.md#allure-reporting-and-logging).
+- Credentials are masked in Allure attachments by default (`Reporting:MaskSecrets`) — see
+  [core.md](core.md#allure-reporting-and-logging).
+- A custom provider can override `HeaderName` and `GetIdentityHeader(identity, token)`; the defaults
+  are `Authorization` and `Bearer {token}`.
 - `TokenProvider` and `AuthenticationContext` are static: fixtures that change them
   (like the provider unit tests) must not run in parallel with others.
 - The behaviour above is pinned by the unit tests in

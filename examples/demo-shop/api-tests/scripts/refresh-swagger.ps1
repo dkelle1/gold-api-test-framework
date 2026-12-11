@@ -1,45 +1,48 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-    Refreshes the offline swagger files of the demo shop from the RUNNING services.
+    Compares the RUNNING demo services with the committed contracts and saves their live
+    swagger for review.
 
 .DESCRIPTION
-    Downloads swagger.json from each running example service into
-    DemoShop.Clients/swagger/. Start the stack first:
+    Start the stack first:
         docker compose -f examples/demo-shop/docker-compose.yml up -d --build --wait
 
-    IMPORTANT: the committed swagger files are a curated contract (required
-    fields, documented 401/403 responses, nullability). The live Swashbuckle
-    output is less precise - review the diff and keep the curated parts.
-    See docs/tutorial/02-onboard-a-service.md.
+    IMPORTANT: the committed contracts (DemoShop.Clients/swagger) are curated (required
+    fields, documented 401/403 responses, nullability). The live Swashbuckle output is less
+    precise, so nothing is overwritten: the live files go to DemoShop.Clients/swagger/.live/
+    (git-ignored) and the drift report tells what changed. Copy over by hand what you want
+    to keep, then run regenerate-all.ps1. See docs/tutorial/02-onboard-a-service.md.
+
+    Services, ports and contract files come from the service catalog
+    (services.catalog.json) - there is no list of services in this script.
+    Requires Python 3.10+ (tools/contract_drift.py).
 
 .EXAMPLE
     ./examples/demo-shop/api-tests/scripts/refresh-swagger.ps1
+    ./examples/demo-shop/api-tests/scripts/refresh-swagger.ps1 -Service OrderService
 #>
-
-$ErrorActionPreference = "Stop"
-
-$services = @(
-    @{ Name = "AuthService";    Url = "http://localhost:5300/swagger/v1/swagger.json"; Output = "DemoShop.Clients/swagger/auth-swagger.json" },
-    @{ Name = "ProductService"; Url = "http://localhost:5100/swagger/v1/swagger.json"; Output = "DemoShop.Clients/swagger/product-swagger.json" },
-    @{ Name = "OrderService";   Url = "http://localhost:5200/swagger/v1/swagger.json"; Output = "DemoShop.Clients/swagger/order-swagger.json" }
+param(
+    [string[]]$Service = @()
 )
 
-$root = Split-Path -Parent $PSScriptRoot   # examples/demo-shop/api-tests
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot                                 # examples/demo-shop/api-tests
+$repoRoot = (Resolve-Path (Join-Path $root "../../..")).Path
 
-foreach ($svc in $services) {
-    Write-Host "Downloading $($svc.Name) swagger..." -ForegroundColor Cyan
-    try {
-        $outPath = Join-Path $root $svc.Output
-        Invoke-WebRequest -Uri $svc.Url -OutFile $outPath -TimeoutSec 10
-        Write-Host "  -> Saved to $($svc.Output)" -ForegroundColor Green
-    }
-    catch {
-        Write-Warning "  -> Failed to download from $($svc.Url): $_"
-        Write-Warning "     Make sure $($svc.Name) is running."
-    }
-}
+$python = Get-Command python3 -ErrorAction SilentlyContinue
+if (-not $python) { $python = Get-Command python -ErrorAction SilentlyContinue }
+if (-not $python) { throw "Python 3.10+ is required (tools/contract_drift.py)." }
+
+$env:OPENAPI_TOOLS_CONFIG = Join-Path $root "openapi-tools.json"
+$liveDir = Join-Path $root "DemoShop.Clients/swagger/.live"
+
+$toolArgs = @((Join-Path $repoRoot "tools/contract_drift.py"), "--save-live", $liveDir, "--fail-on", "none")
+foreach ($name in $Service) { $toolArgs += @("--service", $name) }
+
+& $python.Source @toolArgs
+if ($LASTEXITCODE -ne 0) { throw "contract_drift.py failed (exit code $LASTEXITCODE)" }
 
 Write-Host ""
-Write-Host "Done. Review the diff (git diff DemoShop.Clients/swagger) before committing," -ForegroundColor Yellow
-Write-Host "then run regenerate-all.ps1 to update builders, scaffolds and DTOs." -ForegroundColor Yellow
+Write-Host "Live contracts saved to DemoShop.Clients/swagger/.live - review the report above before" -ForegroundColor Yellow
+Write-Host "changing the committed contracts, then run regenerate-all.ps1." -ForegroundColor Yellow

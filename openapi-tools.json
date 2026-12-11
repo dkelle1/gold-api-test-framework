@@ -1,0 +1,6 @@
+{
+  // Redirect: the Python tools (tools/*.py) look for the nearest openapi-tools.json at or above the
+  // current directory. Run from the repository root they end up at the config named here.
+  // Pass --config or set OPENAPI_TOOLS_CONFIG to use another one (docs/framework/python-tooling.md).
+  "config": "examples/demo-shop/api-tests/openapi-tools.json"
+}
