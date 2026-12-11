@@ -1,18 +1,24 @@
 {
   // Generator config for the demo-shop API tests.
-  // Run: dotnet run --project framework/src/ApiTestFramework.Generator.Cli -- --config examples/demo-shop/api-tests/generator.json
+  // Run:   dotnet run --project framework/src/ApiTestFramework.Generator.Cli -- --config examples/demo-shop/api-tests/generator.json
+  // Check: add --check (CI) - exits 1 when the committed output differs from the contracts.
   // Paths are relative to this file; "{service}" is replaced with each service name.
-  "swaggerDir": "DemoShop.Clients/swagger",
+  // Services and their contracts come from the service catalog - register a service there, once.
+  "catalog": "services.catalog.json",
   "regenerateHint": "examples/demo-shop/api-tests/scripts/regenerate-all.ps1",
-  "services": [
-    { "name": "AuthService",    "swagger": "auth-swagger.json" },
-    { "name": "ProductService", "swagger": "product-swagger.json" },
-    { "name": "OrderService",   "swagger": "order-swagger.json" }
-  ],
   "builders": {
     "outputDir": "DemoShop.Steps/Builders/{service}/Generated",
     "namespace": "DemoShop.Steps.Builders.{service}",
-    "dtoNamespace": "DemoShop.Clients.{service}"
+    "dtoNamespace": "DemoShop.Clients.{service}",
+    // Shop-specific defaults, evaluated before the framework's generic heuristics (first match wins).
+    "defaults": [
+      { "type": "string", "nameEndsWith": "name", "schemaContains": "Product", "expression": "Faker.Commerce.ProductName()" },
+      { "type": "string", "nameEndsWith": "name", "nameContains": "product",   "expression": "Faker.Commerce.ProductName()" },
+      { "type": "string", "nameContains": "description", "expression": "Faker.Commerce.ProductDescription()" },
+      { "type": "string", "nameContains": "category",    "expression": "Faker.Commerce.Categories(1)[0]" },
+      { "type": "string", "nameContains": "role",        "expression": "\"User\"" },
+      { "type": "int",    "nameContains": "stock",       "expression": "Faker.Random.Int(20, 500)" }
+    ]
   },
   "scaffolds": {
     "outputDir": "DemoShop.Tests/Generated",

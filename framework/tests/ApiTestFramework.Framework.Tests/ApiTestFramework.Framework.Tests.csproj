@@ -31,6 +31,11 @@
     <Content Include="Fixtures\**\*.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <!-- Generator fixture: the contracts are read by the generator tests; the builders generated
+         from them (GeneratorFixture/Builders/**/*.g.cs) are compiled into this assembly. -->
+    <Content Include="GeneratorFixture\generator.json;GeneratorFixture\contracts\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
     <Content Include="appsettings.test.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
