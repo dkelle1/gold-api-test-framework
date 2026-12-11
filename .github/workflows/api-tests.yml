@@ -45,7 +45,7 @@ on:
         type: string
         default: ''
       filter:
-        description: NUnit filter, e.g. "Category=OrderService" or "FullyQualifiedName~EndToEnd"
+        description: NUnit filter, e.g. "TestCategory=OrderService" or "FullyQualifiedName~EndToEnd"
         required: false
         type: string
         default: ''

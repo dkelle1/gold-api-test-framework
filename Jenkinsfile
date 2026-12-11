@@ -9,7 +9,7 @@ pipeline {
         string(name: 'PROFILE', defaultValue: '',
                description: 'Customer profile (TEST_PROFILE): profiles/<name>.json next to the tests. Empty = the whole service catalog')
         string(name: 'FILTER', defaultValue: '',
-               description: 'NUnit filter for the example suite, e.g. Category=OrderService. Empty = all tests')
+               description: 'NUnit filter for the example suite, e.g. TestCategory=OrderService. Empty = all tests')
     }
 
     environment {
