@@ -6,6 +6,11 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>ApiTestFramework.Generator.Cli</RootNamespace>
+    <!-- Also a .NET tool: dotnet tool install ApiTestFramework.Generator.Cli  ->  dotnet apitest-gen -->
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>apitest-gen</ToolCommandName>
+    <Description>Generates fluent test-data builders and test scaffolds from OpenAPI contracts, as described by a generator.json (API Test Framework). Supports --check for CI and 'normalize' for YAML / OpenAPI 3.1 contracts.</Description>
   </PropertyGroup>
 
   <ItemGroup>
