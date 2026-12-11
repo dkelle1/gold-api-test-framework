@@ -1,0 +1,210 @@
+name: API tests (reusable)
+
+# Runs ONE API test project against ONE deployment - optionally for one customer profile.
+# Call it once per customer / environment, usually from a matrix:
+#
+#   jobs:
+#     api-tests:
+#       strategy:
+#         fail-fast: false
+#         matrix:
+#           include:
+#             - { profile: acme,   environment: Staging }
+#             - { profile: globex, environment: Staging }
+#       uses: <owner>/<repo>/.github/workflows/api-tests.yml@<tag>   # same repo: ./.github/workflows/api-tests.yml
+#       with:
+#         test-project: tests/MyProduct.Tests/MyProduct.Tests.csproj
+#         profile: ${{ matrix.profile }}
+#         environment: ${{ matrix.environment }}
+#       secrets:
+#         TEST_ENV_FILE: ${{ secrets[format('ENV_{0}', matrix.profile)] }}   # .env content of that customer
+#
+# The workflow is self-contained (no scripts from this repository), so other repositories can call it.
+# Details: docs/ci.md, docs/scaling.md.
+
+on:
+  workflow_call:
+    inputs:
+      test-project:
+        description: Path of the test project (.csproj) to run
+        required: true
+        type: string
+      solution:
+        description: Solution or project to build first (default - the test project)
+        required: false
+        type: string
+        default: ''
+      profile:
+        description: Customer profile (TEST_PROFILE) - profiles/<name>.json; empty = the whole service catalog
+        required: false
+        type: string
+        default: ''
+      environment:
+        description: Deployment (TEST_ENVIRONMENT) - appsettings.test.<name>.json; empty = the project default
+        required: false
+        type: string
+        default: ''
+      filter:
+        description: NUnit filter, e.g. "Category=OrderService" or "FullyQualifiedName~EndToEnd"
+        required: false
+        type: string
+        default: ''
+      compose-file:
+        description: docker compose file of the system under test, started before and removed after the run (empty = an already running deployment)
+        required: false
+        type: string
+        default: ''
+      github-environment:
+        description: GitHub environment of the job (approvals, environment-scoped secrets such as TEST_ENV_FILE)
+        required: false
+        type: string
+        default: ''
+      runs-on:
+        description: Runner label - a self-hosted runner when the deployment is only reachable from your network
+        required: false
+        type: string
+        default: ubuntu-latest
+      dotnet-version:
+        required: false
+        type: string
+        default: 8.0.x
+      timeout-minutes:
+        required: false
+        type: number
+        default: 45
+      allure-report:
+        description: Build a single-file Allure report and upload it
+        required: false
+        type: boolean
+        default: true
+      expect-skipped:
+        description: Fail when no test was skipped - a guard for profile runs that must leave services out
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      TEST_ENV_FILE:
+        description: Content of a .env file (TEST_... settings, credentials) for this run; never committed
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    name: ${{ inputs.profile || 'full catalog' }}${{ inputs.environment && format(' @ {0}', inputs.environment) || '' }}
+    runs-on: ${{ inputs.runs-on }}
+    environment: ${{ inputs.github-environment }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+      TEST_PROJECT: ${{ inputs.test-project }}
+      BUILD_TARGET: ${{ inputs.solution || inputs.test-project }}
+      COMPOSE_FILE_PATH: ${{ inputs.compose-file }}
+      RUN_NAME: ${{ inputs.profile || 'full-catalog' }}${{ inputs.environment && format('-{0}', inputs.environment) || '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+
+      - name: Configuration for this run
+        env:
+          ENV_FILE_CONTENT: ${{ secrets.TEST_ENV_FILE }}
+          PROFILE: ${{ inputs.profile }}
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          # Settings reach the tests as TEST_* variables; secrets only through the .env file.
+          if [ -n "$PROFILE" ]; then echo "TEST_PROFILE=$PROFILE" >> "$GITHUB_ENV"; fi
+          if [ -n "$ENVIRONMENT" ]; then echo "TEST_ENVIRONMENT=$ENVIRONMENT" >> "$GITHUB_ENV"; fi
+          if [ -n "$ENV_FILE_CONTENT" ]; then
+            umask 077
+            printf '%s\n' "$ENV_FILE_CONTENT" > "$RUNNER_TEMP/api-tests.env"
+            echo "TEST_ENV_FILE=$RUNNER_TEMP/api-tests.env" >> "$GITHUB_ENV"
+            echo "Using the .env content passed as secret TEST_ENV_FILE."
+          fi
+
+      - name: Build
+        run: dotnet build "$BUILD_TARGET" -c Release
+
+      - name: Start the system under test
+        if: inputs.compose-file != ''
+        run: docker compose -f "$COMPOSE_FILE_PATH" up -d --build --wait --wait-timeout 600
+
+      - name: Run API tests
+        env:
+          FILTER: ${{ inputs.filter }}
+        run: |
+          args=()
+          if [ -n "$FILTER" ]; then args+=(--filter "$FILTER"); fi
+          dotnet test "$TEST_PROJECT" -c Release --no-build "${args[@]}" \
+            --logger "trx;LogFileName=api-tests.trx" \
+            --results-directory test-results
+
+      - name: Test summary
+        if: always()
+        env:
+          EXPECT_SKIPPED: ${{ inputs.expect-skipped }}
+        run: |
+          python3 - <<'PY'
+          import glob, os, sys
+          import xml.etree.ElementTree as ET
+
+          ns = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
+          totals = {"total": 0, "passed": 0, "failed": 0, "notExecuted": 0}
+          files = glob.glob("test-results/*.trx")
+          for path in files:
+              counters = ET.parse(path).getroot().find("t:ResultSummary/t:Counters", ns)
+              if counters is not None:
+                  for key in totals:
+                      totals[key] += int(counters.get(key, 0))
+
+          name = os.environ.get("RUN_NAME", "API tests")
+          lines = [f"### API tests - {name}", ""]
+          if files:
+              lines += ["| Total | Passed | Failed | Skipped |", "|------:|-------:|-------:|--------:|",
+                        f"| {totals['total']} | {totals['passed']} | {totals['failed']} | {totals['notExecuted']} |", ""]
+          else:
+              lines += ["No test results found (the run failed before the tests started).", ""]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+
+          if os.environ.get("EXPECT_SKIPPED") == "true" and files and totals["notExecuted"] == 0:
+              print("::error::No test was skipped, but this run expects the profile to leave services out.")
+              sys.exit(1)
+          PY
+
+      - name: Collect Allure results & logs
+        if: always()
+        run: |
+          mkdir -p allure-results
+          # Allure.NUnit writes next to the test assembly, not to the workspace root
+          find "$(dirname "$TEST_PROJECT")" -path "*/bin/*/allure-results" -type d -exec cp -r {}/. allure-results/ \; || true
+          if [ -n "$COMPOSE_FILE_PATH" ]; then
+            docker compose -f "$COMPOSE_FILE_PATH" logs --no-color > service-logs.txt 2>&1 || true
+          fi
+
+      - name: Generate Allure report (single file)
+        if: always() && inputs.allure-report
+        run: |
+          if [ -n "$(ls -A allure-results 2>/dev/null)" ]; then
+            npx --yes allure-commandline@2.29.0 generate allure-results -o allure-report --clean --single-file
+          fi
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-tests-${{ env.RUN_NAME }}
+          path: |
+            test-results/
+            allure-report/index.html
+            service-logs.txt
+          if-no-files-found: ignore
+
+      - name: Stop the system under test
+        if: always() && inputs.compose-file != ''
+        run: docker compose -f "$COMPOSE_FILE_PATH" down -v

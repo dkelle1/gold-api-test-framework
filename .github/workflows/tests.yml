@@ -1,9 +1,12 @@
 name: Tests
 
 # Runs every test in the repository:
-#   - framework unit tests + "generated code is up to date" gate (no Docker)
+#   - framework unit tests, Python tooling tests, "generated code is up to date" gate,
+#     NuGet packages build (no Docker)
 #   - the demo-shop example API suite against its docker-compose stack
 #     (SQL Server, Redis, AuthService, ProductService, OrderService)
+#   - the same suite for a customer profile that has only part of the services
+#     (through the reusable workflow api-tests.yml - the one products call per customer)
 #
 #   - pull requests / pushes to develop: automatically
 #   - manually: Actions -> Tests -> "Run workflow" (optional NUnit filter)
@@ -36,10 +39,16 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
   SOLUTION: ApiTestFramework.sln
   FRAMEWORK_TESTS: framework/tests/ApiTestFramework.Framework.Tests/ApiTestFramework.Framework.Tests.csproj
+  GENERATOR: framework/src/ApiTestFramework.Generator.Cli
+  # The framework's own generator fixture (awkward contracts, builders compiled into the unit tests)
+  FRAMEWORK_GENERATOR_CONFIG: framework/tests/ApiTestFramework.Framework.Tests/GeneratorFixture/generator.json
+  # ── The product under test. Copying this workflow to another product means changing these
+  #    lines (and the "profiles" job at the bottom); services, ports and contracts come from
+  #    the product's service catalog, not from this file.
   EXAMPLE_TESTS: examples/demo-shop/api-tests/DemoShop.Tests/DemoShop.Tests.csproj
   EXAMPLE_COMPOSE: examples/demo-shop/docker-compose.yml
-  GENERATOR: framework/src/ApiTestFramework.Generator.Cli
   GENERATOR_CONFIG: examples/demo-shop/api-tests/generator.json
+  OPENAPI_TOOLS_CONFIG: examples/demo-shop/api-tests/openapi-tools.json
 
 jobs:
   # ── Fast feedback: no Docker, no services ──────────────────────────────────
@@ -69,29 +78,37 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Python tooling unit tests
+        run: python -m unittest discover -s tools/tests
+
       - name: Generated code is up to date
         run: |
-          # Builders, test scaffolds, collections and k6 scripts must match the committed swagger
-          dotnet run --project "$GENERATOR" -c Release -- --config "$GENERATOR_CONFIG"
-          python tools/generate_collections.py
-          python tools/generate_k6.py
-          # scaffolds carry a generation timestamp: ignore that line only
-          if ! git diff --exit-code -I 'Generated: [0-9]' -- examples/; then
-            echo "::error::Generated files are stale. Run examples/demo-shop/api-tests/scripts/regenerate-all.ps1 and the Python generators, then commit."
+          # Builders, test scaffolds, collections and k6 scripts must match the committed contracts.
+          # --check writes nothing and exits 1 on a difference (missing, changed or orphaned file).
+          status=0
+          for config in "$GENERATOR_CONFIG" "$FRAMEWORK_GENERATOR_CONFIG"; do
+            dotnet run --project "$GENERATOR" -c Release --no-build -- --config "$config" --check || status=1
+          done
+          python tools/generate_collections.py --check || status=1
+          python tools/generate_k6.py --check || status=1
+          if [ "$status" -ne 0 ]; then
+            echo "::error::Generated files are stale. Re-run the generators (see AGENTS.md, Commands) and commit the result."
             exit 1
           fi
-          untracked="$(git status --porcelain --untracked-files=all -- examples/ | grep '^??' || true)"
-          if [ -n "$untracked" ]; then
-            echo "::error::Generation produced new, uncommitted files:"
-            echo "$untracked"
-            exit 1
-          fi
+
+      - name: NuGet packages build
+        run: |
+          for project in framework/src/*/*.csproj; do
+            dotnet pack "$project" -c Release --no-build -o artifacts/packages
+          done
+          ls -l artifacts/packages
 
       - name: Python tooling against the in-memory mock
         run: |
           python tools/mock_server.py > mock-server.log 2>&1 &
+          # the mock prints one "ready" line once every service of the catalog is listening
           for i in $(seq 1 30); do
-            curl -s -o /dev/null http://localhost:5100/api/products && break
+            grep -qi "ready" mock-server.log && break
             sleep 1
           done
           python tools/smoke_runner.py --json test-results/smoke-mock.json
@@ -108,6 +125,7 @@ jobs:
           path: |
             test-results/
             mock-server.log
+            artifacts/packages/
           if-no-files-found: ignore
 
   # ── Example API suite against the real stack ───────────────────────────────
@@ -131,12 +149,15 @@ jobs:
       - name: Start example services
         run: docker compose -f "$EXAMPLE_COMPOSE" up -d --build --wait --wait-timeout 600
 
-      - name: Capture live swagger
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Contract drift (live services vs committed contracts)
         run: |
-          mkdir -p live-swagger
-          curl -sf http://localhost:5300/swagger/v1/swagger.json -o live-swagger/auth-swagger.json
-          curl -sf http://localhost:5100/swagger/v1/swagger.json -o live-swagger/product-swagger.json
-          curl -sf http://localhost:5200/swagger/v1/swagger.json -o live-swagger/order-swagger.json
+          # Informational: the committed contracts are curated and more precise than what the
+          # services emit, so differences are reported, not enforced (--fail-on none).
+          python tools/contract_drift.py --save-live live-swagger --fail-on none --json test-results/contract-drift.json
 
       - name: Run example API tests
         env:
@@ -147,11 +168,6 @@ jobs:
           dotnet test "$EXAMPLE_TESTS" -c Release --no-build "${args[@]}" \
             --logger "trx;LogFileName=example.trx" \
             --results-directory test-results
-
-      - uses: actions/setup-python@v5
-        if: always() && github.event.inputs.smoke != 'false'
-        with:
-          python-version: '3.12'
 
       - name: Python smoke & contract checks (live stack)
         if: always() && github.event.inputs.smoke != 'false'
@@ -164,7 +180,7 @@ jobs:
       - name: Contract coverage
         if: always()
         run: |
-          report=$(find examples -path "*/bin/*/contract-coverage/contract-coverage.md" | head -1)
+          report=$(find "$(dirname "$EXAMPLE_TESTS")" -path "*/bin/*/contract-coverage/contract-coverage.md" | head -1)
           if [ -n "$report" ]; then
             mkdir -p contract-coverage
             cp "$(dirname "$report")"/* contract-coverage/
@@ -176,7 +192,7 @@ jobs:
         run: |
           mkdir -p allure-results
           # Allure.NUnit 2.12.x writes next to the test assembly, not to the workspace root
-          find examples -path "*/bin/*/allure-results" -type d -exec cp -r {}/. allure-results/ \;
+          find "$(dirname "$EXAMPLE_TESTS")" -path "*/bin/*/allure-results" -type d -exec cp -r {}/. allure-results/ \;
           docker compose -f "$EXAMPLE_COMPOSE" logs --no-color > service-logs.txt 2>&1 || true
 
       - name: Generate Allure report (single file)
@@ -222,3 +238,21 @@ jobs:
       - name: Stop services
         if: always()
         run: docker compose -f "$EXAMPLE_COMPOSE" down -v
+
+  # ── The same suite for a customer that has only part of the catalog ────────
+  # Tests of services outside the profile must be SKIPPED, not fail. This job also keeps the
+  # reusable workflow honest: it is the one products call once per customer / environment.
+  profiles:
+    name: Customer profile
+    needs: unit
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [catalog-only]
+    uses: ./.github/workflows/api-tests.yml
+    with:
+      test-project: examples/demo-shop/api-tests/DemoShop.Tests/DemoShop.Tests.csproj
+      solution: ApiTestFramework.sln
+      compose-file: examples/demo-shop/docker-compose.yml
+      profile: ${{ matrix.profile }}
+      expect-skipped: true
