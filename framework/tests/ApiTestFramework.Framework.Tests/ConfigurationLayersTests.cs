@@ -239,6 +239,45 @@ public class ConfigurationLayersTests : BaseTest
     }
 
     [Test]
+    public void PerServiceOAuth2_InheritsTheTokenServiceAndTenantHeader()
+    {
+        _dir.Write("appsettings.test.json", """
+            {
+              "Tenant": { "HeaderName": "X-Tenant", "Value": "acme" },
+              "Authentication": {
+                "Mode": "OAuth2ClientCredentials",
+                "OAuth2": { "Service": "Billing", "TokenPath": "/oauth/token", "ClientId": "tests", "Scope": "api" }
+              },
+              "Services": { "Inventory": { "Authentication": { "OAuth2": { "Scope": "inventory.read" } } } }
+            }
+            """);
+
+        var inventory = ConfigurationProvider.Bind(Load().Configuration).Services["Inventory"].Authentication!;
+
+        inventory.OAuth2.Scope.Should().Be("inventory.read");
+        inventory.OAuth2.ClientId.Should().Be("tests", "keys the service does not set come from the global section");
+        inventory.OAuth2.TokenUrl.Should().Be("http://localhost:7001/oauth/token",
+            "the token endpoint is derived from the issuing service, as for the global provider");
+        inventory.OAuth2.Headers.Should().Contain("X-Tenant", "acme");
+    }
+
+    [Test]
+    public void PerServiceAuthentication_OtherThanOAuth2_IgnoresAnUnresolvableTokenService()
+    {
+        _dir.Write("appsettings.test.json", """
+            {
+              "Authentication": { "Mode": "OAuth2ClientCredentials", "OAuth2": { "Service": "Unregistered" } },
+              "Services": { "Billing": { "Authentication": { "Mode": "ApiKey", "ApiKey": "k-1" } } }
+            }
+            """);
+
+        var act = () => ConfigurationProvider.Bind(Load().Configuration);
+
+        act.Should().NotThrow("binding the configuration must not depend on a provider the service does not use");
+        act().Services["Billing"].Authentication!.OAuth2.TokenUrl.Should().BeEmpty();
+    }
+
+    [Test]
     public void ExplicitCatalogFile_MustExist()
     {
         var act = () => ConfigurationProvider.Load(new ConfigurationLoadOptions

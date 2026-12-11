@@ -262,7 +262,12 @@ public static class ConfigurationProvider
             var options = new AuthenticationOptions();
             configuration.GetSection("Authentication").Bind(options);
             section.Bind(options);
-            service.Authentication = options;
+
+            // As for the global provider: the token endpoint of the issuing service and the tenant
+            // header of the token request. Only OAuth2 needs them, and only OAuth2 may fail on them.
+            service.Authentication = options.Mode.StartsWith("oauth2", StringComparison.OrdinalIgnoreCase)
+                ? AuthenticationProviderFactory.Resolve(options, configuration)
+                : options;
         }
 
         return config;
