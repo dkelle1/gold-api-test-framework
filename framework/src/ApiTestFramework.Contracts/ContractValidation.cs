@@ -41,6 +41,13 @@ public sealed class ContractValidationOptions
     /// <summary>Reject undeclared properties and missing non-nullable properties (default true).</summary>
     public bool StrictObjects { get; set; } = true;
 
+    /// <summary>
+    /// True (default): a contract the OpenAPI reader reports problems in stops the run. False: it is
+    /// used as far as it could be read and the problems are logged as warnings — for onboarding
+    /// contracts that are not clean yet, so that one of them does not block every other service.
+    /// </summary>
+    public bool StrictContracts { get; set; } = true;
+
     /// <summary>Where <see cref="ContractValidation.WriteCoverageReport"/> writes, relative to the test assembly directory.</summary>
     public string ReportDirectory { get; set; } = "contract-coverage";
 }
@@ -122,8 +129,13 @@ public static class ContractValidation
         var root = baseDirectory ?? AppContext.BaseDirectory;
         var contracts = options.Specs
             .OrderBy(spec => spec.Key, StringComparer.OrdinalIgnoreCase)
-            .Select(spec => Load(spec.Key, Path.GetFullPath(Path.Combine(root, spec.Value))))
+            .Select(spec => Load(spec.Key, Path.GetFullPath(Path.Combine(root, spec.Value)), options.StrictContracts))
             .ToList();
+
+        foreach (var contract in contracts)
+            foreach (var warning in contract.LoadWarnings)
+                Log.Warning("Contract of {Service} ({File}): {Warning}",
+                    contract.Name, Path.GetFileName(contract.SourcePath), warning);
 
         lock (Lock)
         {
@@ -142,13 +154,13 @@ public static class ContractValidation
             string.Join(", ", contracts.Select(c => $"{c.Name} ({c.Operations.Count} operations)")));
     }
 
-    private static OpenApiContract Load(string service, string path)
+    private static OpenApiContract Load(string service, string path, bool strict)
     {
         if (!File.Exists(path))
             throw new FileNotFoundException(
                 $"Contract of service '{service}' was not found: {path}. The test project must copy the committed " +
                 "contracts to its output directory (ContractValidation:ContractsDirectory, default 'swagger').", path);
-        return OpenApiContract.Load(service, path);
+        return OpenApiContract.Load(service, path, strict);
     }
 
     public static void Disable()
