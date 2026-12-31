@@ -71,6 +71,11 @@ customer runs a different subset (and version) of the services.
   drift and saves the live specs next to them (`swagger/.live/`, git-ignored). The NSwag configs emit
   `System.Text.Json` DTOs and no longer pass `/runtime:` (rejected by NSwag 14).
 
+### Fixed
+
+- The CI test summary (`scripts/ci/trx-summary.py`) counts skipped tests. The TRX logger leaves
+  `notExecuted` at 0 and reports skips only as `total - executed`, so the column always showed 0.
+
 ### Security
 
 - `Microsoft.OpenApi.Readers` 1.6.14 -> 1.6.31 (GHSA-7pxr-59rr-hqj2).

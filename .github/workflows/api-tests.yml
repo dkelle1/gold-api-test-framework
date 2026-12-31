@@ -153,26 +153,31 @@ jobs:
           import xml.etree.ElementTree as ET
 
           ns = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
-          totals = {"total": 0, "passed": 0, "failed": 0, "notExecuted": 0}
+          totals = {"total": 0, "passed": 0, "failed": 0, "skipped": 0}
           files = glob.glob("test-results/*.trx")
           for path in files:
               counters = ET.parse(path).getroot().find("t:ResultSummary/t:Counters", ns)
               if counters is not None:
-                  for key in totals:
-                      totals[key] += int(counters.get(key, 0))
+                  total = int(counters.get("total", 0))
+                  totals["total"] += total
+                  totals["passed"] += int(counters.get("passed", 0))
+                  totals["failed"] += int(counters.get("failed", 0))
+                  # The TRX logger leaves notExecuted at 0: skipped tests are total - executed.
+                  totals["skipped"] += max(int(counters.get("notExecuted", 0)),
+                                           total - int(counters.get("executed", total)))
 
           name = os.environ.get("RUN_NAME", "API tests")
           lines = [f"### API tests - {name}", ""]
           if files:
               lines += ["| Total | Passed | Failed | Skipped |", "|------:|-------:|-------:|--------:|",
-                        f"| {totals['total']} | {totals['passed']} | {totals['failed']} | {totals['notExecuted']} |", ""]
+                        f"| {totals['total']} | {totals['passed']} | {totals['failed']} | {totals['skipped']} |", ""]
           else:
               lines += ["No test results found (the run failed before the tests started).", ""]
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write("\n".join(lines) + "\n")
           print("\n".join(lines))
 
-          if os.environ.get("EXPECT_SKIPPED") == "true" and files and totals["notExecuted"] == 0:
+          if os.environ.get("EXPECT_SKIPPED") == "true" and files and totals["skipped"] == 0:
               print("::error::No test was skipped, but this run expects the profile to leave services out.")
               sys.exit(1)
           PY
