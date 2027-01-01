@@ -1,0 +1,29 @@
+# Code owners - who is asked to review a change automatically.
+# https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+#
+# This file is a TEMPLATE: every rule below is commented out, so nobody is requested yet.
+# Replace the example handles with your teams and remove the leading "# " of the rules you want.
+# The last matching pattern wins, so keep the general rules at the top.
+# Background (ownership model for many services and teams): CONTRIBUTING.md, docs/scaling.md.
+
+# --- Reusable framework, tooling and CI: the platform team reviews everything -------------
+# /framework/                      @your-org/qa-platform
+# /tools/                          @your-org/qa-platform
+# /scripts/ci/                     @your-org/qa-platform
+# /.github/                        @your-org/qa-platform
+# /docs/                           @your-org/qa-platform
+
+# --- Product configuration shared by every team -------------------------------------------
+# services.catalog.json            @your-org/qa-platform
+# generator.json                   @your-org/qa-platform
+# openapi-tools.json               @your-org/qa-platform
+# profiles/                        @your-org/delivery
+
+# --- One block per service: contract, steps and tests belong to the service team ----------
+# **/swagger/order-*.json          @your-org/team-orders
+# **/Steps/OrderService/           @your-org/team-orders
+# **/Tests/OrderService/           @your-org/team-orders
+
+# --- End-to-end flows cross team borders ---------------------------------------------------
+# **/EndToEnd/                     @your-org/qa
+# **/flows/                        @your-org/qa

@@ -18,14 +18,14 @@ In this chapter:
 
 ### Getting ready
 
-The service is registered in `generator.json` and its DTOs exist ([chapter 2](02-onboard-a-service.md)).
+The service is registered in the service catalog and its DTOs exist ([chapter 2](02-onboard-a-service.md)).
 
 ### How to do it…
 
 1. Run the generator:
 
    ```powershell
-   ./examples/demo-shop/api-tests/scripts/regenerate-all.ps1
+   ./examples/demo-shop/api-tests/scripts/regenerate-all.ps1     # Linux/macOS: regenerate-all.sh
    ```
 
    or directly:
@@ -50,7 +50,8 @@ such as `productId` — the test must supply a real one.
 
 ### There's more…
 
-- Output is deterministic; CI regenerates it and fails if the committed files differ.
+- Output is deterministic; CI runs the generator with `--check` and fails when the committed files
+  no longer match the contracts.
 - Removed schemas disappear: the generator deletes stale `*.g.cs` in its output folders first.
 
 ---

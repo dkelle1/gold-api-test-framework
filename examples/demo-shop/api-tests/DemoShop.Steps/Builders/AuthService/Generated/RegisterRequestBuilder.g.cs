@@ -6,6 +6,8 @@
 // </auto-generated>
 #nullable enable
 
+using System;
+using System.Collections.Generic;
 using Bogus;
 using DemoShop.Clients.AuthService;
 

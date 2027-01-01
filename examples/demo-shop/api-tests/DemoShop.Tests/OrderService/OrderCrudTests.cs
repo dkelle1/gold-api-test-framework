@@ -13,6 +13,7 @@ using NUnit.Framework;
 namespace DemoShop.Tests.OrderService;
 
 [TestFixture]
+[RequiresServices("OrderService", "ProductService")]
 [AllureSuite("OrderService")]
 [AllureFeature("Order CRUD Operations")]
 public class OrderCrudTests : BaseTest

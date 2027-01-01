@@ -46,8 +46,8 @@ public static class TokenProvider
         GetToken(identity) ?? throw new InvalidOperationException(
             $"No Bearer token registered for identity '{identity}'. " +
             $"Registered identities: [{string.Join(", ", RegisteredIdentities)}]. " +
-            "Register it via TokenProvider.SetToken(identity, token), " +
-            "AuthServiceSteps.RegisterIdentityAsync(...) or the Identities section of appsettings.test.json.");
+            "Register it via TokenProvider.SetToken(identity, token) in the global setup " +
+            "(typically for every entry of the Identities section of appsettings.test.json).");
 
     /// <summary>
     /// Names of all identities that currently have a token.

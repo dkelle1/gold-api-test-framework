@@ -2,48 +2,48 @@
 """
 Property-based fuzz & contract testing wrapper around Schemathesis.
 
-Schemathesis reads each OpenAPI spec and auto-generates hundreds of test
+Schemathesis reads each OpenAPI contract and auto-generates hundreds of test
 cases per endpoint (boundary values, malformed payloads, wrong types),
 then verifies the API never 500s, always matches its declared response
 schemas, and honours its status codes.
 
 This wrapper handles what Schemathesis can't know on its own:
-  - registers a fresh user against the auth service and injects the JWT
-  - maps each committed swagger file to its live base URL
-  - writes JUnit XML reports (CI-friendly) to TestResults/schemathesis/
+  - which services are part of the run (service catalog + customer profile)
+    and where they live (base URL of the environment / profile)
+  - authentication: the configured mode (session token of a freshly registered
+    user by default; static token, OAuth2 client credentials or API key via
+    TEST_Authentication__*)
+  - the tenant header and the default / per-service headers of every request
+  - JUnit XML reports (CI-friendly) in <reports>/schemathesis/
 
 Setup:
     pip install -r tools/requirements.txt
 
 Usage:
-    python3 tools/run_schemathesis.py                  # fuzz every service
-    python3 tools/run_schemathesis.py --service product
+    python3 tools/run_schemathesis.py                  # fuzz every enabled service
+    python3 tools/run_schemathesis.py --service billing --service stock
+    python3 tools/run_schemathesis.py --profile acme   # services of a customer profile
     python3 tools/run_schemathesis.py --max-examples 200
     python3 tools/run_schemathesis.py --checks not_a_server_error
 
-Base URLs honour AUTH_BASE_URL / PRODUCT_BASE_URL / ORDER_BASE_URL env vars.
-Exit code is non-zero if any service run finds failures.
+Exit code 1 if any service run finds failures, 2 for usage/configuration
+errors (including a missing schemathesis installation).
 """
 
 from __future__ import annotations
 
 import argparse
-import json
-import os
 import shutil
 import subprocess
 import sys
-import urllib.request
-import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from openapi_common import (  # noqa: E402
-    REPORTS_DIR, SERVICES, configure_console, discover_auth_flow, example_body, extract_endpoints,
-    load_spec,
+    EXIT_FAILED, EXIT_OK, EXIT_USAGE, SecretMasker, Service, ToolsContext, add_common_arguments,
+    authenticate, configure_console, display_path, extract_endpoints, load_context, load_spec,
+    resolve_auth_settings, run_cli,
 )
-
-REPORT_DIR = REPORTS_DIR / "schemathesis"
 
 
 def find_cli() -> list[str] | None:
@@ -59,94 +59,88 @@ def find_cli() -> list[str] | None:
         return None
 
 
-def acquire_token() -> str:
-    """Register a unique user via the auth issuer; return the JWT."""
-    auth_service = next(s for s in SERVICES.values() if s.is_auth_issuer)
-    spec = load_spec(auth_service)
-    endpoints = extract_endpoints(spec)
-    flow = discover_auth_flow(spec, endpoints)
-    register = flow.register_endpoint or flow.login_endpoint
-    if register is None:
-        raise SystemExit("auth spec has no register/login endpoint")
-
-    body = example_body(spec, register) or {}
-    uniq = uuid.uuid4().hex[:10]
-    for key in body:
-        if "username" in key.lower():
-            body[key] = f"fuzz_{uniq}"
-        elif "email" in key.lower():
-            body[key] = f"fuzz_{uniq}@example.com"
-
-    url = auth_service.base_url + register.path
-    req = urllib.request.Request(
-        url, data=json.dumps(body).encode(), method="POST",
-        headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        payload = json.loads(resp.read())
-
-    node: object = payload
-    for part in flow.token_json_path:
-        node = node.get(part) if isinstance(node, dict) else None
-    if not isinstance(node, str) or not node:
-        raise SystemExit(f"could not extract token from auth response: {payload}")
-    return node
+def build_command(cli: list[str], ctx: ToolsContext, service: Service, junit: Path,
+                  auth_header: tuple[str, str] | None, checks: str, max_examples: int,
+                  extra: list[str]) -> list[str]:
+    """The schemathesis invocation for one service: contract, base URL, tenant /
+    default / per-service headers and - when given - the credential."""
+    cmd = cli + [
+        "run", str(service.contract_path),
+        "--base-url", service.base_url,
+        "--checks", checks,
+        "--hypothesis-max-examples", str(max_examples),
+        "--junit-xml", str(junit),
+    ]
+    headers = ctx.headers_for(service)
+    if auth_header is not None:
+        headers[auth_header[0]] = auth_header[1]
+    for name, value in headers.items():
+        cmd += ["--header", f"{name}: {value}"]
+    return cmd + list(extra)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None, environ: dict | None = None) -> int:
     configure_console()
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--service", choices=list(SERVICES),
-                        help="fuzz a single service")
+    add_common_arguments(parser)
     parser.add_argument("--max-examples", type=int, default=50,
                         help="generated cases per endpoint (default: 50)")
     parser.add_argument("--checks", default="all",
                         help="schemathesis checks to run (default: all)")
     parser.add_argument("--extra", nargs=argparse.REMAINDER, default=[],
                         help="extra args passed through to schemathesis")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+
+    ctx = load_context(args.config, profile=args.profile, environ=environ)
+    selected = ctx.select_services(args.service)
+    for service in selected:
+        if not service.enabled:
+            print(f"{service.name} skipped: {service.skip_reason}")
+    services = [s for s in selected if s.enabled]
+    ctx.require_base_urls(services)
 
     cli = find_cli()
     if cli is None:
         print("schemathesis is not installed.\n"
               "    pip install -r tools/requirements.txt", file=sys.stderr)
-        return 2
+        return EXIT_USAGE
 
-    services = [s for s in SERVICES.values()
-                if not args.service or s.key == args.service]
+    # the credential is only sent to services whose contract protects something
+    protected = {
+        s.key for s in services
+        if any(ep.requires_auth for ep in extract_endpoints(load_spec(s)))}
+    settings = resolve_auth_settings(ctx)
+    masker = SecretMasker()
+    auth_header: tuple[str, str] | None = None
+    if protected and settings.mode != "None":
+        print(f"authentication: {settings.describe()}")
+        outcome = authenticate(ctx, settings, masker, user_prefix="fuzz")
+        if not outcome.ok:
+            print(f"cannot authenticate - {outcome.label}: {outcome.detail}", file=sys.stderr)
+            return EXIT_FAILED
+        print(outcome.label)
+        auth_header = outcome.header
 
-    needs_auth = any(not s.is_auth_issuer for s in services)
-    token = None
-    if needs_auth:
-        print("acquiring JWT from auth service ...")
-        token = acquire_token()
-        print("token acquired")
-
-    REPORT_DIR.mkdir(parents=True, exist_ok=True)
-    overall_rc = 0
+    report_dir = ctx.config.reports_dir / "schemathesis"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    overall_rc = EXIT_OK
 
     for service in services:
-        junit = REPORT_DIR / f"{service.key}-schemathesis.xml"
-        cmd = cli + [
-            "run", str(service.swagger_path),
-            "--base-url", service.base_url,
-            "--checks", args.checks,
-            "--hypothesis-max-examples", str(args.max_examples),
-            "--junit-xml", str(junit),
-        ]
-        if token and not service.is_auth_issuer:
-            cmd += ["--header", f"Authorization: Bearer {token}"]
-        cmd += args.extra
+        junit = report_dir / f"{service.key}-schemathesis.xml"
+        cmd = build_command(cli, ctx, service, junit,
+                            auth_header if service.key in protected else None,
+                            args.checks, args.max_examples, args.extra)
 
-        print(f"\n── fuzzing {service.name} @ {service.base_url} "
-              f"({args.max_examples} examples/endpoint) ──")
-        rc = subprocess.call(cmd)
+        print(f"\n-- fuzzing {service.name} @ {service.base_url} "
+              f"({args.max_examples} examples per endpoint) --", flush=True)
+        rc = subprocess.call(cmd)     # the command line carries the credential: never print it
         if rc != 0:
-            overall_rc = 1
-        print(f"junit report: {os.path.relpath(junit)}")
+            overall_rc = EXIT_FAILED
+        print(f"junit report: {display_path(junit)}")
 
     return overall_rc
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_cli(main))

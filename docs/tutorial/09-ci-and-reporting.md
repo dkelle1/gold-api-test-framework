@@ -20,15 +20,19 @@ In this chapter:
 Nothing to do — [`.github/workflows/tests.yml`](../../.github/workflows/tests.yml) runs on every pull
 request and push to `develop`:
 
-1. **Build, framework unit tests & generated code** — no Docker: framework tests, a
-   regenerate-and-diff check, the Python smoke runner against the mock.
-2. **Example API tests (demo-shop stack)** — `docker compose up --wait`, the full `DemoShop.Tests`
-   suite (API + e2e), live smoke & contract checks, Allure report.
+1. **Build, framework unit tests & generated code** — no Docker: framework tests, Python tooling
+   tests, the *generated code is up to date* check, package build, the Python smoke runner against
+   the mock.
+2. **Example API tests (demo-shop stack)** — `docker compose up --wait`, a contract drift report, the
+   full `DemoShop.Tests` suite (API + e2e), live smoke & contract checks, Allure report.
+3. **Customer profile** — the same suite for the profile `catalog-only`, a customer without the order
+   service: its tests must be reported as skipped, not failed.
 
 ### There's more…
 
-Make both jobs required checks in the branch protection rule of `develop`, so a red suite blocks
-the merge.
+Make the jobs required checks in the branch protection rule of `develop`, so a red suite blocks
+the merge. Job 3 calls the reusable workflow `api-tests.yml`, the one a product runs once per
+customer ([CI reference](../ci.md#reusable-workflow--githubworkflowsapi-testsyml)).
 
 ---
 
@@ -37,8 +41,8 @@ the merge.
 ### How to do it…
 
 GitHub → *Actions* → *Tests* → *Run workflow*: choose the branch, optionally an NUnit filter
-(`FullyQualifiedName~EndToEnd`, `FullyQualifiedName~ProductService`…) and whether to run the smoke
-checks.
+(`FullyQualifiedName~EndToEnd`, `TestCategory=ProductService`…) and whether to run the smoke
+checks. Every service named in `[RequiresServices]` is a test category.
 
 ---
 
@@ -52,7 +56,8 @@ checks.
    the single `index.html` — no server needed — for the
    full report with every request and response.
 3. `service-logs.txt` holds the compose logs of all services; `live-swagger/` what the running
-   services actually expose (compare it with the committed contract when a contract check fails).
+   services actually expose and `contract-drift.json` how that differs from the committed contracts
+   (look there when a contract check fails).
 
 ---
 
@@ -65,17 +70,19 @@ builders, scaffolds, collections or k6 scripts were not regenerated (or a `*.g.c
 
 ### How to do it…
 
-```powershell
-./examples/demo-shop/api-tests/scripts/regenerate-all.ps1
-python tools/generate_collections.py
-python tools/generate_k6.py
-git add -A; git commit -m "chore: regenerate from contract"
+```bash
+./examples/demo-shop/api-tests/scripts/regenerate-all.sh       # Windows: regenerate-all.ps1
+git add -A && git commit -m "chore: regenerate from contract"
 ```
+
+The script regenerates builders, scaffolds, collections and k6 scripts and builds the solution. With
+`--check` (`-Check`) it only verifies, as CI does.
 
 ### How it works…
 
-All generators are deterministic, so CI can regenerate and `git diff` (ignoring only the timestamp
-line of scaffolds). Contract and generated code therefore always arrive in the same commit.
+All generators are deterministic and have a `--check` mode that writes nothing and fails when a
+generated file is missing, different or left over. Contract and generated code therefore always
+arrive in the same commit.
 
 ## See also
 

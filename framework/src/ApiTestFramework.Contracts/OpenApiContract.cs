@@ -27,8 +27,25 @@ public sealed class OpenApiContract
 
     public IReadOnlyList<ContractOperation> Operations { get; }
 
+    /// <summary>
+    /// What the OpenAPI reader reported while loading (only with a non-strict <see cref="Load(string, string, bool)"/>):
+    /// parts of the document it could not use, and notes about an OpenAPI 3.1 down-conversion.
+    /// </summary>
+    public IReadOnlyList<string> LoadWarnings { get; private init; } = Array.Empty<string>();
+
+    /// <summary>Loads a contract and fails on anything the OpenAPI reader reports.</summary>
     public static OpenApiContract Load(string name, string path)
         => new(name, path, OpenApiSpecLoader.LoadFromFile(path));
+
+    /// <summary>
+    /// Loads a contract. With <paramref name="strict"/> false the document is used as far as it could
+    /// be read and the reader's problems are returned in <see cref="LoadWarnings"/>.
+    /// </summary>
+    public static OpenApiContract Load(string name, string path, bool strict)
+    {
+        var result = OpenApiSpecLoader.Load(path, new OpenApiLoadOptions { Strict = strict });
+        return new OpenApiContract(name, path, result.Document) { LoadWarnings = result.Warnings };
+    }
 
     public OpenApiSchema? ResolveSchema(string componentName)
         => Document.Components?.Schemas.TryGetValue(componentName, out var schema) == true ? schema : null;

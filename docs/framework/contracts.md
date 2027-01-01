@@ -10,6 +10,7 @@ not — and once enabled it turns **every existing API and e2e test into a contr
 writing a line of test code.
 
 - [Enabling it](#enabling-it)
+- [Contracts per service version](#contracts-per-service-version)
 - [Modes](#modes)
 - [What is checked](#what-is-checked)
 - [Explicit assertion](#explicit-assertion)
@@ -29,22 +30,32 @@ writing a line of test code.
    <Content Include="..\DemoShop.Clients\swagger\*.json" LinkBase="swagger" CopyToOutputDirectory="PreserveNewest" />
    ```
 
-2. Configure it in `appsettings.test.json` — one entry per ApiClient name (the `Services` key):
+2. Configure it in `appsettings.test.json`:
 
    ```json
    "ContractValidation": {
      "Mode": "Fail",
-     "Specs": {
-       "ProductService": "swagger/product-swagger.json",
-       "OrderService":   "swagger/order-swagger.json"
-     },
+     "ContractsDirectory": "swagger",
      "StrictObjects": true,
+     "StrictContracts": true,
      "ReportDirectory": "contract-coverage"
    }
    ```
 
-   Paths are relative to the test assembly directory. Responses of services without an entry are not
-   checked. Override per run with `TEST_ContractValidation__Mode=Warn`.
+   The contracts come from the [service catalog](catalog-and-profiles.md): every **enabled** service
+   with a `Contract` is validated against `ContractsDirectory/<contract file>`. Services outside the
+   customer profile are left out, so their contract files need not even be present. Responses of
+   services without a contract are not checked. Override per run with
+   `TEST_ContractValidation__Mode=Warn`.
+
+   | Key | Meaning |
+   |-----|---------|
+   | `Mode` | `Off`, `Warn` or `Fail` — see [Modes](#modes) |
+   | `ContractsDirectory` | where the contract files are, relative to the test assembly directory (default `swagger`) |
+   | `Specs` | optional explicit entries `"<ApiClient name>": "<path>"`; they win over the catalog. For projects without a catalog |
+   | `StrictObjects` | reject undeclared properties and missing non-nullable properties (default `true`) |
+   | `StrictContracts` | `true` (default): a contract the OpenAPI reader reports problems in stops the run. `false`: it is used as far as it could be read and the problems are logged as warnings |
+   | `ReportDirectory` | where the coverage report is written |
 
 3. Turn it on in the global setup, after the container, before the first request:
 
@@ -55,6 +66,22 @@ writing a line of test code.
    ContractValidation.Disable();
    ```
 
+## Contracts per service version
+
+When customers run different versions of a service, list one contract per version in the catalog and
+set the deployed version in the customer profile:
+
+```jsonc
+// services.catalog.json
+"OrderService": { "Contract": "orders-v2.json", "Contracts": { "1.8": "orders-v1.json", "2.0": "orders-v2.json" } }
+// profiles/acme.json
+"Services": { "OrderService": { "Version": "1.8" } }
+```
+
+Responses are then checked against `orders-v1.json` for that customer. Without a matching entry the
+default `Contract` is used, and `ServiceCatalog.Validate()` reports the gap. The test project has to
+copy every listed contract to its output directory.
+
 ## Modes
 
 | Mode | Automatic checks of every response | On violation |
@@ -64,7 +91,8 @@ writing a line of test code.
 | `Fail` | yes | the test fails **at the request** with every violation listed |
 
 Start a new product with `Warn` to see how far contract and services are apart, fix the contracts,
-then switch to `Fail`.
+then switch to `Fail`. While contracts are still being cleaned up, `StrictContracts=false` keeps one
+contract with reader problems from stopping the run for every other service.
 
 A failure looks like this:
 
@@ -133,8 +161,11 @@ the list of responses no test has produced yet — a ready-made backlog for
   consumer-driven contract tests.
 - As precise as the contract: a contract with everything nullable and no `required` lists validates
   little. Curate it ([tutorial chapter 2](../tutorial/02-onboard-a-service.md)).
-- Not supported: `readOnly`/`writeOnly`, `uniqueItems`, `multipleOf`, OpenAPI 3.1 keywords, XML bodies.
-  Unsupported keywords are ignored (they never produce violations).
+- Contracts may be JSON or YAML, OpenAPI 3.0 or 3.1. A 3.1 document is converted to 3.0 when it is
+  loaded: type arrays, `const`, numeric exclusive bounds and `examples` are translated, keywords with
+  no 3.0 equivalent are dropped.
+- Not supported: `readOnly`/`writeOnly`, `uniqueItems`, `multipleOf`, XML bodies. Unsupported keywords
+  are ignored (they never produce violations).
 - `ContractValidation` is process-wide static state, like `TokenProvider`.
 
 ## Under the hood

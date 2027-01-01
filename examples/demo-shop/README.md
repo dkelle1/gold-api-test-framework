@@ -16,9 +16,11 @@ examples/demo-shop/
 │   ├── DemoShop.Clients/     #   swagger contracts, DTOs, route constants
 │   ├── DemoShop.Steps/       #   steps, generated builders (+ custom partials), data generators
 │   ├── DemoShop.Tests/       #   NUnit suites, end-to-end flows, generated scaffolds
-│   ├── generator.json        #   config for ApiTestFramework.Generator.Cli
-│   ├── openapi-tools.json    #   config for the Python tools in /tools
-│   └── scripts/              #   refresh-swagger.ps1, regenerate-all.ps1
+│   ├── services.catalog.json #   the service catalog: every service is registered here, once
+│   ├── profiles/             #   customer profiles (catalog-only.json: a deployment without orders)
+│   ├── generator.json        #   config for ApiTestFramework.Generator.Cli (reads the catalog)
+│   ├── openapi-tools.json    #   config for the Python tools in /tools (reads the catalog)
+│   └── scripts/              #   regenerate-all, refresh-swagger (.sh and .ps1)
 ├── collections/              # generated Postman + Bruno collections
 └── perf/k6/                  # generated k6 load-test scripts
 ```

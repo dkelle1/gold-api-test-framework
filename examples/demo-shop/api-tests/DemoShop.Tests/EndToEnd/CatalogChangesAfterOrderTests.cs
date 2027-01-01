@@ -20,6 +20,7 @@ namespace DemoShop.Tests.EndToEnd;
 /// Flow: examples/demo-shop/api-tests/flows/catalog-changes-after-order.md (FLOW-SHOP-03)
 /// </summary>
 [TestFixture]
+[RequiresServices("AuthService", "ProductService", "OrderService")]
 [AllureSuite("End-to-end")]
 [AllureFeature("Catalog changes")]
 public class CatalogChangesAfterOrderTests : BaseTest

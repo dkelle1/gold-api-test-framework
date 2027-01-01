@@ -1,0 +1,85 @@
+name: Release
+
+# Builds the framework packages for a version and (optionally) publishes them to a NuGet feed.
+#
+#   - push a tag  v1.2.3  (or v1.2.3-rc.1)   -> packages 1.2.3
+#   - manually: Actions -> Release -> "Run workflow" with a version (packages are built and
+#     attached to the run; nothing is published unless "publish" is ticked)
+#
+# Publishing needs a feed: set the repository variable NUGET_SOURCE (e.g. an Azure Artifacts,
+# GitHub Packages or nuget.org v3 index URL) and the secret NUGET_API_KEY. Without the variable
+# the packages are only uploaded as a workflow artifact. See docs/ci.md, CONTRIBUTING.md.
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Package version, e.g. 1.2.3 or 1.2.3-rc.1'
+        required: true
+      publish:
+        description: 'Publish to the NuGet feed in NUGET_SOURCE'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  SOLUTION: ApiTestFramework.sln
+  FRAMEWORK_TESTS: framework/tests/ApiTestFramework.Framework.Tests/ApiTestFramework.Framework.Tests.csproj
+
+jobs:
+  packages:
+    name: Build, test & pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Version
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          version="${INPUT_VERSION:-${GITHUB_REF_NAME#v}}"
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::'$version' is not a version like 1.2.3 or 1.2.3-rc.1"
+            exit 1
+          fi
+          echo "PACKAGE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "### Packages $version" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build
+        run: dotnet build "$SOLUTION" -c Release -p:Version="$PACKAGE_VERSION"
+
+      - name: Framework unit tests
+        run: dotnet test "$FRAMEWORK_TESTS" -c Release --no-build
+
+      - name: Pack
+        run: |
+          for project in framework/src/*/*.csproj; do
+            dotnet pack "$project" -c Release --no-build -p:Version="$PACKAGE_VERSION" -o artifacts/packages
+          done
+          ls -l artifacts/packages
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuget-packages-${{ env.PACKAGE_VERSION }}
+          path: artifacts/packages/*.nupkg
+          if-no-files-found: error
+
+      - name: Publish to the NuGet feed
+        if: vars.NUGET_SOURCE != '' && (github.event_name == 'push' || github.event.inputs.publish == 'true')
+        env:
+          NUGET_SOURCE: ${{ vars.NUGET_SOURCE }}
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: dotnet nuget push "artifacts/packages/*.nupkg" --source "$NUGET_SOURCE" --api-key "$NUGET_API_KEY" --skip-duplicate

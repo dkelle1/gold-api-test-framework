@@ -19,8 +19,8 @@ In this chapter:
 
 1. Regenerate (the same command as for builders):
 
-   ```powershell
-   ./examples/demo-shop/api-tests/scripts/regenerate-all.ps1
+   ```bash
+   ./examples/demo-shop/api-tests/scripts/regenerate-all.sh       # Windows: regenerate-all.ps1
    ```
 
 2. Open `DemoShop.Tests/Generated/ProductServiceGeneratedTests.cs.txt`. For the category endpoint
@@ -55,7 +55,9 @@ In this chapter:
 `TestCaseScaffolder` maps each documented code to a scenario: success, `400` invalid payload,
 `401` without token, `403` insufficient permissions, `404` unknown resource, `409` conflict… with
 hints specific to the HTTP method. The file ends in `.cs.txt` so it is not compiled: it is a
-checklist that is regenerated freely, never edited.
+checklist that is regenerated freely, never edited. The scaffolded fixture carries
+`[RequiresServices("ProductService")]` — keep it when you promote tests, so they are skipped for a
+customer profile without that service.
 
 ### There's more…
 

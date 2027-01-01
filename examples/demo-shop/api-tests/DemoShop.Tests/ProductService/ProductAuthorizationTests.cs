@@ -19,6 +19,7 @@ namespace DemoShop.Tests.ProductService;
 /// ad-hoc tokens minted at test time, and anonymous requests.
 /// </summary>
 [TestFixture]
+[RequiresServices("ProductService", "AuthService")]
 [AllureSuite("ProductService")]
 [AllureFeature("Role-Based Authorization")]
 public class ProductAuthorizationTests : BaseTest

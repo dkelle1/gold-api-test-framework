@@ -17,8 +17,10 @@ In this chapter:
 
 ### Getting ready
 
-You need the service's OpenAPI 3 document — from a running service (`/swagger/v1/swagger.json`
-for ASP.NET + Swashbuckle), from the API team, or written by hand.
+You need the service's OpenAPI document — from a running service (`/swagger/v1/swagger.json`
+for ASP.NET + Swashbuckle), from the API team, or written by hand. Commit it as OpenAPI 3.0 JSON.
+A YAML or OpenAPI 3.1 document is converted once with the generator:
+`dotnet run --project framework/src/ApiTestFramework.Generator.Cli -- normalize inventory.yaml inventory-swagger.json`.
 
 ### How to do it…
 
@@ -26,11 +28,15 @@ for ASP.NET + Swashbuckle), from the API team, or written by hand.
    `examples/demo-shop/api-tests/DemoShop.Clients/swagger/order-swagger.json`
    (for your service: `.../DemoShop.Clients/swagger/inventory-swagger.json`).
 
-2. For a running service you can use the refresh script (add one line per service to its table):
+2. For a service that is already registered and running, the refresh script shows how the live
+   document differs from the committed contract and saves it for review. It never overwrites a
+   committed contract — copy over by hand what you want to keep:
 
-   ```powershell
-   ./examples/demo-shop/api-tests/scripts/refresh-swagger.ps1
+   ```bash
+   ./examples/demo-shop/api-tests/scripts/refresh-swagger.sh        # Windows: refresh-swagger.ps1
    ```
+
+   The live documents go to `DemoShop.Clients/swagger/.live/` (git-ignored).
 
 3. **Review the file before committing.** Make sure it states:
    - `required` properties of request bodies,
@@ -49,8 +55,8 @@ as its contract — a response code that is not documented gets no scaffolded te
 
 > **Important:** runtime generators such as Swashbuckle are often *less* precise than a reviewed
 > contract (no `required`, no 401s, everything nullable). The demo shop's contracts are curated,
-> and CI uploads the live swagger as an artifact so you can compare. When refreshing, keep the
-> curated parts.
+> and CI reports the drift between the live documents and the contracts
+> (`tools/contract_drift.py`). When refreshing, keep the curated parts.
 
 ### There's more…
 
@@ -74,7 +80,7 @@ Pick one approach per project:
   schemas — nested types included (`Order`, `CustomerInfo`, `OrderItemInfo`, `CreateOrderRequest`, …)
   — in namespace `DemoShop.Clients.OrderService`.
 - **NSwag**: copy `DemoShop.Clients/nswag-order.nswag`, point `url` at your swagger file, set
-  `namespace` and `output`, then run `nswag run nswag-inventory.nswag /runtime:Net80`.
+  `namespace` and `output`, then run `nswag run nswag-inventory.nswag`.
 
 > **Important:** the demo's NSwag configs write `Generated/*.generated.cs` into the *same* namespaces
 > as the hand-written DTOs. If you switch a service to NSwag, delete its hand-written DTO file,
@@ -119,51 +125,46 @@ You know the service's name (used everywhere as a key), its local URL, and its s
 
 ### How to do it…
 
-Add the service to the three configuration files of the consumer project — no framework code
-changes:
+Add one entry to the service catalog — no framework code changes, and no other file lists services:
 
-1. **Runtime** — `DemoShop.Tests/appsettings.test.json`:
+1. `examples/demo-shop/api-tests/services.catalog.json`:
 
-   ```json
+   ```jsonc
    "Services": {
-     "OrderService":     { "BaseUrl": "http://localhost:5200" },
-     "InventoryService": { "BaseUrl": "http://localhost:6100" }
+     "OrderService":     { "Key": "order",     "BaseUrl": "http://localhost:5200", "Contract": "order-swagger.json" },
+     "InventoryService": { "Key": "inventory", "BaseUrl": "http://localhost:6100", "Contract": "inventory-swagger.json" }
    }
    ```
 
-2. **C# generators** — `examples/demo-shop/api-tests/generator.json`:
+2. If some customers do not have the service, leave it out of their profiles
+   (`profiles/<customer>.json`); a profile without a `Services` list has every service.
 
-   ```json
-   "services": [
-     { "name": "OrderService",     "swagger": "order-swagger.json" },
-     { "name": "InventoryService", "swagger": "inventory-swagger.json" }
-   ]
-   ```
-
-3. **Python tools** — `examples/demo-shop/api-tests/openapi-tools.json`:
-
-   ```json
-   { "key": "inventory", "name": "InventoryService", "swagger": "inventory-swagger.json",
-     "baseUrl": "http://localhost:6100", "envVar": "INVENTORY_BASE_URL" }
-   ```
-
-4. Verify: `dotnet build` and `python tools/smoke_runner.py --list`.
+3. Verify: `dotnet build`, `python tools/smoke_runner.py --list`, and
+   `dotnet run --project framework/src/ApiTestFramework.Generator.Cli -- --config examples/demo-shop/api-tests/generator.json --service InventoryService`.
 
 ### How it works…
 
-At startup `ApiClientModule` registers a named `ApiClient` per `Services` entry, so steps can
-resolve `ContainerProvider.ResolveNamed<ApiClient>("InventoryService")`. The generator and the
-tools iterate their `services` lists. Each environment overrides URLs without editing JSON:
+The catalog is read by three consumers:
+
+| Consumer | Uses |
+|----------|------|
+| the .NET tests | `ApiClientModule` registers a named `ApiClient` per entry, so steps can resolve `ContainerProvider.ResolveNamed<ApiClient>("InventoryService")`; contract validation checks its responses against `Contract` |
+| the C# generator (`generator.json` → `"catalog"`) | builders and scaffolds for every service with a `Contract` |
+| the Python tools (`openapi-tools.json` → `"catalog"`) | collections, k6 scripts, smoke runner, mock, contract drift |
+
+Each environment overrides URLs without editing JSON:
 `TEST_Services__InventoryService__BaseUrl=https://inventory.staging.example.com`.
 
 ### There's more…
 
-Keep the service **name** identical in all three files and in the swagger file name — it becomes
-the generated namespaces (`DemoShop.Steps.Builders.InventoryService`) and fixture names
-(`InventoryServiceGeneratedTests`).
+The service **name** becomes the generated namespaces (`DemoShop.Steps.Builders.InventoryService`),
+the fixture names (`InventoryServiceGeneratedTests`) and the value tests use in
+`[RequiresServices("InventoryService")]`. The `Key` is the short name used by the tools and by
+`{key}` in a profile's URL template.
 
 ## See also
 
+- [Service catalog and customer profiles](../framework/catalog-and-profiles.md)
 - [Core reference — configuration](../framework/core.md#configuration)
 - [Generators — `generator.json`](../framework/generators.md#generatorjson-reference)
 - [Python tooling — `openapi-tools.json`](../framework/python-tooling.md#configuration--openapi-toolsjson)

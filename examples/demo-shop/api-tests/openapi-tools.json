@@ -1,14 +1,24 @@
 {
-  "swaggerDir": "DemoShop.Clients/swagger",
+  // Python tools config of the demo shop (tools/*.py). Paths are relative to this file.
+  // Services, base URLs and contracts come from the service catalog shared with the .NET tests.
+  // Reference: docs/framework/python-tooling.md
+  "catalog": "services.catalog.json",
   "collectionName": "DemoShop",
   "output": {
     "collections": "../collections",
     "k6": "../perf/k6",
     "reports": "../../../TestResults"
   },
-  "services": [
-    { "key": "auth",    "name": "AuthService",    "swagger": "auth-swagger.json",    "baseUrl": "http://localhost:5300", "envVar": "AUTH_BASE_URL", "authIssuer": true },
-    { "key": "product", "name": "ProductService", "swagger": "product-swagger.json", "baseUrl": "http://localhost:5100", "envVar": "PRODUCT_BASE_URL" },
-    { "key": "order",   "name": "OrderService",   "swagger": "order-swagger.json",   "baseUrl": "http://localhost:5200", "envVar": "ORDER_BASE_URL" }
-  ]
+  // Sample values for generated payloads: a property whose name contains the key gets the value
+  // (case-insensitive, the longest matching key wins, the value type must fit the schema type).
+  "exampleHints": {
+    "currency": "USD",
+    "category": "Electronics",
+    "role": "User",
+    "status": "Pending",
+    "price": 19.99,
+    "amount": 19.99,
+    "stockQuantity": 50,
+    "quantity": 1
+  }
 }

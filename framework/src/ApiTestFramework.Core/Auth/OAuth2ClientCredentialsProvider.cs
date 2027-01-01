@@ -29,11 +29,17 @@ public sealed class OAuth2ClientCredentialsProvider : IAuthenticationProvider
     {
         if (string.IsNullOrEmpty(options.TokenUrl))
             throw new ArgumentException(
-                "Authentication:OAuth2:TokenUrl must be configured for OAuth2ClientCredentials mode.");
+                "Authentication:OAuth2:TokenUrl (or OAuth2:Service + OAuth2:TokenPath) must be configured " +
+                "for OAuth2ClientCredentials mode.");
         _options = options;
         _headerName = headerName;
         _scheme = scheme;
     }
+
+    public string HeaderName => _headerName;
+
+    public AuthenticationHeader GetIdentityHeader(string identity, string token)
+        => new(_headerName, Schemes.Prefix(_scheme, token));
 
     public AuthenticationHeader? GetAuthenticationHeader()
     {
@@ -58,9 +64,14 @@ public sealed class OAuth2ClientCredentialsProvider : IAuthenticationProvider
         if (!string.IsNullOrEmpty(_options.Scope)) form["scope"] = _options.Scope;
         if (!string.IsNullOrEmpty(_options.Audience)) form["audience"] = _options.Audience;
 
-        using var response = HttpClient
-            .PostAsync(_options.TokenUrl, new FormUrlEncodedContent(form))
-            .GetAwaiter().GetResult();
+        using var request = new HttpRequestMessage(HttpMethod.Post, _options.TokenUrl)
+        {
+            Content = new FormUrlEncodedContent(form)
+        };
+        foreach (var (name, value) in _options.Headers)
+            request.Headers.TryAddWithoutValidation(name, value);
+
+        using var response = HttpClient.SendAsync(request).GetAwaiter().GetResult();
         var content = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
 
         if (!response.IsSuccessStatusCode)

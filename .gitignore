@@ -39,6 +39,12 @@ allure-results/
 # NSwag Generated (regenerated from swagger)
 examples/demo-shop/api-tests/DemoShop.Clients/Generated/
 
+# Packages built locally (dotnet pack -o artifacts/packages) and by CI
+artifacts/
+
+# Live contracts downloaded for review (refresh-swagger / contract_drift.py --save-live)
+**/swagger/.live/
+
 # OS
 Thumbs.db
 *.DS_Store

@@ -44,7 +44,21 @@ public class AuthenticationOptions
 
 public class OAuth2Options
 {
+    /// <summary>Absolute token endpoint. Leave empty to derive it from <see cref="Service"/> + <see cref="TokenPath"/>.</summary>
     public string TokenUrl { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Name of the catalog service that issues tokens. With <see cref="TokenUrl"/> empty the endpoint is
+    /// <c>{Services:&lt;Service&gt;:BaseUrl}{TokenPath}</c>, so it follows the environment and customer profile.
+    /// </summary>
+    public string Service { get; set; } = string.Empty;
+
+    /// <summary>Path of the token endpoint on <see cref="Service"/>.</summary>
+    public string TokenPath { get; set; } = "/connect/token";
+
+    /// <summary>Extra headers of the token request. The tenant header is added automatically when a tenant is configured.</summary>
+    public Dictionary<string, string> Headers { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     public string ClientId { get; set; } = string.Empty;
     public string ClientSecret { get; set; } = string.Empty;
     public string Scope { get; set; } = string.Empty;

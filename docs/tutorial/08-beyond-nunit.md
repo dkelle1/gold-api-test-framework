@@ -14,8 +14,11 @@ In this chapter:
 
 ### Getting ready (all recipes)
 
-Python 3.10+. The tools read `examples/demo-shop/api-tests/openapi-tools.json`; for your product
-set `OPENAPI_TOOLS_CONFIG` to your own file ([chapter 2](02-onboard-a-service.md#registering-the-service)).
+Python 3.10+. The tools look for the nearest `openapi-tools.json` at or above the current directory.
+The one in the repository root redirects to `examples/demo-shop/api-tests/openapi-tools.json`; for
+your product point it at your own file or set `OPENAPI_TOOLS_CONFIG`. Services, URLs and contracts
+come from the service catalog ([chapter 2](02-onboard-a-service.md#registering-the-service)), and
+`TEST_PROFILE=<customer>` (or `--profile`) limits a run to that customer's services.
 
 ---
 

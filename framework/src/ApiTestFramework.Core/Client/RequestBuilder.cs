@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using ApiTestFramework.Core.Auth;
 using RestSharp;
@@ -12,17 +13,20 @@ public class RequestBuilder
 {
     private string _resource = string.Empty;
     private Method _method = Method.Get;
-    private readonly Dictionary<string, string> _headers = new();
-    private readonly Dictionary<string, string> _queryParameters = new();
+    private readonly Dictionary<string, string> _headers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<KeyValuePair<string, string>> _queryParameters = new();
     private readonly Dictionary<string, string> _pathSegments = new();
+    private readonly HashSet<string> _suppressedDefaultHeaders = new(StringComparer.OrdinalIgnoreCase);
     private object? _body;
     private string? _contentType;
     private int? _timeoutSeconds;
     private string? _identity;
+    private string? _tenant;
     private bool _suppressAuth;
+    private bool _suppressTenant;
+    private bool _suppressDefaultHeaders;
     private bool _skipResponseValidation;
-
-    private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
+    private bool _skipRetry;
 
     private RequestBuilder() { }
 
@@ -47,31 +51,51 @@ public class RequestBuilder
     }
 
     /// <summary>
-    /// Adds a path segment parameter (replaces {key} in the path).
+    /// Adds a path segment parameter (replaces {key} in the path). The value is percent-encoded as a
+    /// single segment: "/", "?", "#", "%", spaces and non-ASCII characters cannot change the route.
     /// </summary>
     public RequestBuilder WithPathSegment(string name, object value)
+        => WithPathSegment(name, value, encode: true);
+
+    /// <summary>
+    /// Adds a path segment parameter; <paramref name="encode"/> false inserts the value verbatim
+    /// (already encoded values, or a deliberately malformed path).
+    /// </summary>
+    public RequestBuilder WithPathSegment(string name, object value, bool encode)
     {
-        _pathSegments[name] = value.ToString()!;
+        var text = Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+        _pathSegments[name] = encode ? EncodePathSegment(text) : text;
         return this;
     }
 
     /// <summary>
-    /// Adds a query parameter to the request.
+    /// Sets a query parameter (replaces earlier values of the same name).
     /// </summary>
     public RequestBuilder WithQueryParameter(string name, string value)
     {
-        _queryParameters[name] = value;
+        _queryParameters.RemoveAll(p => p.Key == name);
+        _queryParameters.Add(new KeyValuePair<string, string>(name, value));
         return this;
     }
 
     /// <summary>
-    /// Adds multiple query parameters.
+    /// Adds a query parameter and keeps earlier values of the same name — for repeated parameters
+    /// such as <c>?status=New&amp;status=Paid</c>.
+    /// </summary>
+    public RequestBuilder AddQueryParameter(string name, string value)
+    {
+        _queryParameters.Add(new KeyValuePair<string, string>(name, value));
+        return this;
+    }
+
+    /// <summary>
+    /// Sets multiple query parameters.
     /// </summary>
     public RequestBuilder WithQueryParameters(Dictionary<string, string> parameters)
     {
         foreach (var param in parameters)
         {
-            _queryParameters[param.Key] = param.Value;
+            WithQueryParameter(param.Key, param.Value);
         }
         return this;
     }
@@ -140,6 +164,49 @@ public class RequestBuilder
     }
 
     /// <summary>
+    /// Sends the request for another tenant than the configured one (<c>Tenant:Value</c>), using the
+    /// configured tenant header. For cross-tenant isolation tests.
+    /// </summary>
+    public RequestBuilder WithTenant(string tenant)
+    {
+        _tenant = tenant;
+        _suppressTenant = false;
+        return this;
+    }
+
+    /// <summary>Sends the request without the tenant header.</summary>
+    public RequestBuilder WithoutTenant()
+    {
+        _tenant = null;
+        _suppressTenant = true;
+        return this;
+    }
+
+    /// <summary>Leaves out one of the configured default headers (<c>DefaultHeaders</c> / <c>Services:X:Headers</c>).</summary>
+    public RequestBuilder WithoutDefaultHeader(string name)
+    {
+        _suppressedDefaultHeaders.Add(name);
+        return this;
+    }
+
+    /// <summary>Leaves out every configured default header, the tenant header and the correlation id.</summary>
+    public RequestBuilder WithoutDefaultHeaders()
+    {
+        _suppressDefaultHeaders = true;
+        return this;
+    }
+
+    /// <summary>
+    /// Sends the request exactly once, whatever the client's retry count — for tests that expect
+    /// the failure itself (rate limiting, fault injection).
+    /// </summary>
+    public RequestBuilder WithoutRetry()
+    {
+        _skipRetry = true;
+        return this;
+    }
+
+    /// <summary>
     /// Sets the request body (will be serialized as JSON by default).
     /// </summary>
     public RequestBuilder WithBody(object body)
@@ -181,27 +248,43 @@ public class RequestBuilder
     /// <summary>
     /// Builds the RestRequest from the configured parameters.
     /// Auth resolution order: WithoutAuth() sends no authentication header at all;
-    /// AsIdentity() uses the named token from TokenProvider; an explicitly set
-    /// header is kept as-is; otherwise the header produced by the active
+    /// AsIdentity() uses the named token from TokenProvider, in the header and scheme of the active
+    /// provider; an explicitly set header is kept as-is; otherwise the header produced by the active
     /// <see cref="AuthenticationContext.Provider"/> (Bearer token, API key,
-    /// OAuth2, ... depending on configuration) is auto-injected.
+    /// OAuth2, ... depending on configuration) is auto-injected. An <see cref="ApiClient"/> with its own
+    /// provider (<c>Services:X:Authentication</c>) applies that provider instead when it sends the request.
     /// </summary>
-    public RestRequest Build()
+    public RestRequest Build() => Build(AuthenticationContext.Provider);
+
+    /// <summary>Builds the request authenticated by <paramref name="provider"/> instead of the process-wide one.</summary>
+    internal TemplatedRestRequest Build(IAuthenticationProvider provider)
     {
-        var authHeader = AuthenticationContext.Provider.GetAuthenticationHeader();
+        var headers = new Dictionary<string, string>(_headers, StringComparer.OrdinalIgnoreCase);
+        var authentication = RequestAuthentication.Default;
+        string? injectedHeader = null;
+
         if (_suppressAuth)
         {
-            _headers.Remove("Authorization");
-            if (authHeader is not null)
-                _headers.Remove(authHeader.Name);
+            // No token is requested for a request that must not carry one
+            authentication = RequestAuthentication.None;
+            headers.Remove("Authorization");
+            headers.Remove(provider.HeaderName);
         }
         else if (_identity != null)
         {
-            _headers["Authorization"] = $"Bearer {TokenProvider.GetRequiredToken(_identity)}";
+            authentication = RequestAuthentication.Identity;
+            var identityHeader = provider.GetIdentityHeader(_identity, TokenProvider.GetRequiredToken(_identity));
+            headers[identityHeader.Name] = identityHeader.Value;
+            injectedHeader = identityHeader.Name;
         }
-        else if (authHeader is not null && !_headers.ContainsKey(authHeader.Name))
+        else
         {
-            _headers[authHeader.Name] = authHeader.Value;
+            var authHeader = provider.GetAuthenticationHeader();
+            if (authHeader is not null && !headers.ContainsKey(authHeader.Name))
+            {
+                headers[authHeader.Name] = authHeader.Value;
+                injectedHeader = authHeader.Name;
+            }
         }
 
         var resource = _resource;
@@ -214,7 +297,16 @@ public class RequestBuilder
 
         var request = new TemplatedRestRequest(resource, _method, _resource)
         {
-            SkipResponseValidation = _skipResponseValidation
+            SkipResponseValidation = _skipResponseValidation,
+            SkipRetry = _skipRetry,
+            Authentication = authentication,
+            Identity = _identity,
+            InjectedAuthenticationHeader = injectedHeader,
+            BuiltWith = provider,
+            TenantOverride = _tenant,
+            SuppressTenant = _suppressTenant,
+            SuppressDefaultHeaders = _suppressDefaultHeaders,
+            SuppressedDefaultHeaders = new HashSet<string>(_suppressedDefaultHeaders, StringComparer.OrdinalIgnoreCase),
         };
 
         // Add query parameters
@@ -224,7 +316,7 @@ public class RequestBuilder
         }
 
         // Add headers
-        foreach (var header in _headers)
+        foreach (var header in headers)
         {
             request.AddHeader(header.Key, header.Value);
         }
@@ -234,7 +326,7 @@ public class RequestBuilder
         {
             if (_contentType != null)
             {
-                var text = _body as string ?? JsonSerializer.Serialize(_body, WebJson);
+                var text = _body as string ?? JsonSerializer.Serialize(_body, ApiJson.Options);
                 request.AddStringBody(text, _contentType);
             }
             else
@@ -250,5 +342,34 @@ public class RequestBuilder
         }
 
         return request;
+    }
+
+    /// <summary>
+    /// Percent-encodes a value for use as one path segment (RFC 3986 "pchar" characters stay as they
+    /// are, so e-mail addresses, GUIDs and dates remain readable).
+    /// </summary>
+    internal static string EncodePathSegment(string value)
+    {
+        const string allowed = "-._~!$&'()*+,;=:@";
+        StringBuilder? encoded = null;
+
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            var keep = c < 128 && (char.IsAsciiLetterOrDigit(c) || allowed.Contains(c));
+            if (keep)
+            {
+                encoded?.Append(c);
+                continue;
+            }
+
+            encoded ??= new StringBuilder(value, 0, i, value.Length + 8);
+            var length = char.IsHighSurrogate(c) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]) ? 2 : 1;
+            foreach (var b in Encoding.UTF8.GetBytes(value.Substring(i, length)))
+                encoded.Append('%').Append(b.ToString("X2"));
+            i += length - 1;
+        }
+
+        return encoded?.ToString() ?? value;
     }
 }

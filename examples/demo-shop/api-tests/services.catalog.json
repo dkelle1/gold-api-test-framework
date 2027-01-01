@@ -1,0 +1,14 @@
+{
+  // Service catalog of the demo shop: the ONE place a microservice is registered.
+  //   - .NET tests:   lowest configuration layer (copied next to the test assembly) -> Services:<Name>:*
+  //   - C# generator: generator.json   -> "catalog": "services.catalog.json"
+  //   - Python tools: openapi-tools.json -> "catalog": "services.catalog.json"
+  // Paths are relative to this file. Order matters for the Python tools: the token issuer and
+  // dependencies (product before order) come first. Reference: docs/framework/catalog-and-profiles.md
+  "ContractsDir": "DemoShop.Clients/swagger",
+  "Services": {
+    "AuthService":    { "Key": "auth",    "BaseUrl": "http://localhost:5300", "Contract": "auth-swagger.json",    "AuthIssuer": true },
+    "ProductService": { "Key": "product", "BaseUrl": "http://localhost:5100", "Contract": "product-swagger.json" },
+    "OrderService":   { "Key": "order",   "BaseUrl": "http://localhost:5200", "Contract": "order-swagger.json" }
+  }
+}
